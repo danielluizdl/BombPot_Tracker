@@ -10,6 +10,7 @@ existindo para quando a separacao voltar.
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -414,18 +415,29 @@ def where_mda(corpo: dict) -> tuple[str, list]:
     f = {**externos, **_caminho(corpo.get("caminho") or {}, rua), "rua": [rua], "acao": [str(corpo.get("acao", ""))]}
     for i, r in enumerate(("flop", "turn")[:len(prefixo)]):
         f[f"linha_{r}"] = [prefixo[i]]
-    w, p = where(f)
+    w, p = _bet_antes(corpo, rua, *where(f))
     extra = [f"linha_atual = ?", f"{SITU} = ?"]
     p += [str(corpo.get("atual", "")), "livre" if corpo.get("situ") == "livre" else "enfrenta"]
     faixa = str(corpo.get("faixa") or "")
     if faixa:
         nome, _, ai = faixa.partition("|")
-        col = "tamanho" if corpo.get("acao") in ("Bet", "Raise") else "tamanho_enfrentado"
-        extra.append(f"{CASE_H2N.format(col=col)} = ?")
+        col, col_enf, case = MEDIDAS_MDA["_x" if corpo.get("medida") == "x" else ""]
+        col = col if corpo.get("acao") in ("Bet", "Raise") else col_enf
+        extra.append(f"{case.format(col=col)} = ?")
         p.append(nome)
-        if col == "tamanho" and corpo.get("separar_ai"):
+        if col in ("tamanho", "raise_x") and corpo.get("separar_ai"):
             extra.append("allin = ?")
             p.append(1 if ai else 0)
+    # a combinacao das Tendencias (garimpo); o raise de uma rua anterior vem como "%|faixa" ou "x|faixa"
+    pedidos = [(corpo.get("g_bet"), G_BET), (corpo.get("g_raise"), G_RAISE)]
+    for r in ("flop", "turn"):
+        bet_r, pct_r, x_r = G_ANTES[r]
+        medida, _, faixa_r = str(corpo.get(f"g_{r}_r") or "").partition("|")
+        pedidos += [(corpo.get(f"g_{r}"), bet_r), (faixa_r, {"%": pct_r, "x": x_r}.get(medida))]
+    for valor, expr in pedidos:
+        if valor and expr:
+            extra.append(f"{expr} = ?")
+            p.append(str(valor))
     return w + _e(w) + " AND ".join(extra), p
 
 
@@ -640,11 +652,151 @@ def painel(con: sqlite3.Connection, filtros: dict) -> list[dict]:
     return saida
 
 
+ANTE_BB = 8  # o bomb pot do WPT: cada jogador poe 8 BB; BB = o que ele pos / 8, SB = BB / 2, STR = 2 BB, ante da mesa = SB
+ANTE_TXT = re.compile(r": posts the ante ([$¥])([\d.]+)$", re.M)
+STACK_TXT = re.compile(r"^Seat (\d+): .+ \([$¥]([\d.]+) in chips\)", re.M)
+_ANTE_DO_PRINT: dict[str, tuple | None] = {}  # hand_id -> (moeda, ante por jogador) lido do print, enquanto o servidor vive
+
+
+def limites(con: sqlite3.Connection, _corpo: dict) -> dict:
+    """As maos por limite (SB/BB/STR (ante)), por moeda, mao a mao. O banco guarda tudo em BB; a ante em dinheiro sai do
+    .txt da mao (escrito na moeda do print, sem cambio). Cada mao so conta se: todas as antes iguais, ante_bb do banco =
+    8 por jogador e o stack de cada assento no .txt / o stack em BB no banco = ante / 8 (a BB que a leitura usou).
+    Mao lida em BB nao tem moeda no print: entra no limite do .txt dela ($0.10/$0.20, convencao do export, decisao do
+    dono em 29/out), sem marca a parte."""
+    pasta = RAIZ / "hh" / "maos"
+    contagem: dict[tuple, dict] = {}
+    problemas = []
+
+    def contar(moeda, bb, hid):
+        c = contagem.setdefault((moeda, bb), {"maos": 0, "de": None, "ate": None})
+        c["maos"] += 1
+        if d := decisoes.data_do_id(hid):
+            c["de"] = min(c["de"] or d, d)
+            c["ate"] = max(c["ate"] or d, d)
+
+    for hid, unidade, ante_bb, n in con.execute("SELECT id, unidade, ante_bb, n_jogadores FROM hands"):
+        arq = pasta / f"{hid}.txt"
+        if not arq.is_file():  # mao marcada (seguro/jackpot) nao tem .txt: o limite sai do print, relido uma vez
+            if hid not in _ANTE_DO_PRINT:
+                png = RAIZ / "processadas" / con.execute("SELECT png FROM hands WHERE id = ?", (hid,)).fetchone()[0]
+                h = tracker.build(png, usar_armario=False, gravar=False) if png.is_file() else None
+                _ANTE_DO_PRINT[hid] = (h.unidade, h.ante / len(h.players)) if h and h.ante and h.players else None
+            lido = _ANTE_DO_PRINT[hid]
+            if not lido or lido[0] != unidade or abs((ante_bb or 0) / n - ANTE_BB) > 0.01:
+                problemas.append({"hand_id": hid, "motivo": f"sem .txt e o print não deu o limite ({lido})"})
+                continue
+            contar(unidade, round(lido[1] / ANTE_BB, 4), hid)
+            continue
+        cab = arq.read_text(encoding="utf-8").split("*** HOLE CARDS ***")[0]
+        antes = set(ANTE_TXT.findall(cab))
+        if len(antes) != 1:
+            problemas.append({"hand_id": hid, "motivo": f"antes diferentes no .txt: {sorted(antes)}"})
+            continue
+        simbolo, ante = antes.pop()
+        moeda, bb = {"$": "USD", "¥": "CNY"}[simbolo], round(float(ante) / ANTE_BB, 4)
+        if (moeda != unidade and unidade != "BB") or abs((ante_bb or 0) / n - ANTE_BB) > 0.01:
+            problemas.append({"hand_id": hid, "motivo": f"{unidade} no banco, {simbolo}{ante} no .txt, ante {ante_bb} BB para {n}"})
+            continue
+        stack_bb = dict(con.execute("SELECT seat + 1, stack FROM jogadores WHERE hand_id = ?", (hid,)).fetchall())
+        # stack em dinheiro / stack em BB = a BB da leitura. Mediana dos assentos: o export reescreve o stack de quem
+        # ficou a centavos do all-in (exportps._stack_do_assento), e esse assento sai um pouco fora
+        razoes = sorted(float(v) / stack_bb[int(s)] for s, v in STACK_TXT.findall(cab) if stack_bb.get(int(s)))
+        if not razoes or abs(razoes[len(razoes) // 2] / bb - 1) > 0.01:
+            problemas.append({"hand_id": hid, "motivo": f"o stack em {simbolo} / stack em BB não dá {simbolo}{ante} / 8"})
+            continue
+        contar(moeda, bb, hid)
+    moedas: dict[str, list] = {}
+    for (moeda, bb), c in sorted(contagem.items(), key=lambda x: (x[0][0], x[0][1] or 0)):
+        moedas.setdefault(moeda, []).append({"bb": bb, **c})
+    return {"moedas": moedas, "problemas": problemas, "ante_bb": ANTE_BB}
+
+
+GARIMPO_MINIMO = 30  # decisoes com lucro: abaixo disso a media de lucro e so barulho
+GARIMPO_TOPO = 20
+GARIMPO_DETALHE = 10  # no detalhe de uma linha (bet x raise) aparecem as combinacoes a partir daqui, as < 30 apagadas
+# As duas medidas do garimpo, por decisao. A bet: a dele que levou raise (BC/BF/BR), a dele (Bet) ou a que ele enfrenta
+# (Call/Fold/Raise contra bet); quem entra frio contra um raise nao tem bet (NULL). O raise, em vezes a aposta: o dele
+# (Raise) ou o que ele enfrenta.
+G_BET = CASE_H2N.format(col="(CASE WHEN raise_x_enfrentado IS NOT NULL THEN tam_atual WHEN acao = 'Bet' THEN tamanho "
+                            "ELSE tamanho_enfrentado END)")
+G_RAISE = CASE_X.format(col="(CASE WHEN acao = 'Raise' THEN raise_x ELSE raise_x_enfrentado END)")
+# e as ruas anteriores (decisoes do turn/river). A bet: a que ele aumentou, se deu raise ali; senao a dele, se
+# apostou; senao a que ele pagou. O raise dele ali, nas duas medidas: % do pote (tam_*) e vezes a aposta (x_*).
+G_ANTES = {rua: (CASE_H2N.format(col=f"(CASE WHEN x_{rua} IS NOT NULL THEN enf_raise_{rua} ELSE coalesce(tam_{rua}, enf_{rua}) END)"),
+                 CASE_H2N.format(col=f"(CASE WHEN x_{rua} IS NOT NULL THEN tam_{rua} END)"),
+                 CASE_X.format(col=f"x_{rua}"))
+           for rua in ("flop", "turn")}
+
+
+def garimpo(con: sqlite3.Connection, filtros: dict) -> dict:
+    """Tendencias: cada linha da MDA (rua, o que ele ja fez, a acao) pelo lucro medio a partir da decisao (BB; sem as
+    maos marcadas), e a mesma linha aberta pela bet e pelo raise (G_BET, G_RAISE). lucros = as que mais rendem (fold
+    fica de fora: rende 0 por definicao); foldar = call/raise contra bet ou raise do que rende menos para o que rende
+    mais: o fold rende 0, entao abaixo de 0 o fold teria sido melhor (em 29/out nenhuma linha com 30+ decisoes ficava
+    abaixo: o ante enche o pote). As *_tam sao as mesmas listas com bet e/ou raise escolhidos; cada linha geral leva
+    em `detalhe` as combinacoes dela. ep = erro padrao."""
+    externos = {k: v for k, v in (filtros or {}).items() if k not in DA_ARVORE}
+    w, p = where(externos)
+    grupos: dict[tuple, list] = {}
+    antes = ", ".join(e for rua in ("flop", "turn") for e in G_ANTES[rua])
+    for rua, lf, lt, atual, situ, acao, ff, fp, fx, tf, tp, tx, bf, rf, n, nl, s, s2 in con.execute(
+            f"SELECT rua, linha_flop, linha_turn, linha_atual, {SITU}, acao, {antes}, {G_BET}, {G_RAISE}, count(*), "
+            f"count(lucro), coalesce(sum(lucro), 0), coalesce(sum(lucro * lucro), 0) FROM decisoes{w} "
+            f"GROUP BY {', '.join(map(str, range(1, 15)))}", p):
+        # "*" = todos; o raise de uma rua anterior entra numa medida ou na outra ("%|B30", "x|2–3x"), nunca cruzadas
+        opcoes_ = [{ff or "*", "*"}, {"*", *(f"%|{fp}",) * bool(fp), *(f"x|{fx}",) * bool(fx)},
+                   {tf or "*", "*"}, {"*", *(f"%|{tp}",) * bool(tp), *(f"x|{tx}",) * bool(tx)}, {bf or "*", "*"}, {rf or "*", "*"}]
+        for tam in itertools.product(*opcoes_):
+            g = grupos.setdefault((rua, lf, lt, atual, situ, acao, *tam), [0, 0, 0.0, 0.0])
+            for i, v in enumerate((n, nl, s, s2)):
+                g[i] += v
+    no_total: dict[tuple, int] = {}  # (no, tamanhos) -> decisoes, para a frequencia da acao
+    for (rua, lf, lt, atual, situ, acao, *tam), g in grupos.items():
+        k = (rua, lf, lt, atual, situ, *tam)
+        no_total[k] = no_total.get(k, 0) + g[0]
+    linhas, detalhe = [], {}
+    for (rua, lf, lt, atual, situ, acao, *tam), (n, nl, s, s2) in grupos.items():
+        fl, flr, tu, tur, b, r = tam
+        geral = set(tam) == {"*"}
+        if nl < (GARIMPO_MINIMO if geral else GARIMPO_DETALHE):
+            continue
+        media = s / nl
+        dp = max(s2 / nl - media * media, 0) ** 0.5 * (nl / (nl - 1)) ** 0.5
+        prefixo = [x for x in ((lf,) if rua == "turn" else (lf, lt) if rua == "river" else ()) if x is not None]
+        # o tamanho da propria agressao nao divide o no: a frequencia dela ali seria sempre 100%
+        propria = (acao == "Bet" and b != "*") or (acao == "Raise" and r != "*")
+        l = {"rua": rua, "prefixo": prefixo, "atual": atual, "situ": situ, "acao": acao,
+             **{k: None if v == "*" else v for k, v in (("flop", fl), ("flop_r", flr), ("turn", tu), ("turn_r", tur),
+                                                         ("bet", b), ("raise", r))}, "n": nl,
+             "freq": None if propria else [n, no_total[(rua, lf, lt, atual, situ, *tam)]],
+             "media": round(media, 2), "ep": round(dp / nl ** 0.5, 2)}
+        if geral:
+            l["detalhe"] = detalhe.setdefault((rua, lf, lt, atual, situ, acao), [])
+        else:
+            detalhe.setdefault((rua, lf, lt, atual, situ, acao), []).append(l)
+        linhas.append(l)
+    for d in detalhe.values():
+        d.sort(key=lambda l: -l["media"])
+    lucro = lambda l: l["acao"] != "Fold"
+    continua = lambda l: l["situ"] == "enfrenta" and l["acao"] in ("Call", "Raise")
+    gerais = [l for l in linhas if "detalhe" in l]
+    tam = [l for l in linhas if "detalhe" not in l and l["n"] >= GARIMPO_MINIMO]
+    return {"lucros": sorted(filter(lucro, gerais), key=lambda l: -l["media"])[:GARIMPO_TOPO],
+            "foldar": sorted(filter(continua, gerais), key=lambda l: l["media"])[:GARIMPO_TOPO],
+            "lucros_tam": sorted(filter(lucro, tam), key=lambda l: -l["media"])[:GARIMPO_TOPO],
+            "foldar_tam": sorted(filter(continua, tam), key=lambda l: l["media"])[:GARIMPO_TOPO],
+            "minimo": GARIMPO_MINIMO, "minimo_detalhe": GARIMPO_DETALHE}
+
+
 # --- MDA: a arvore de acoes por rua (o perfil do H2N), com bet sizes em cada no --------------------------------
 # Filtros que a propria arvore controla: nao valem como filtro de fora na aba MDA.
 DA_ARVORE = {"rua", "situacao", "ip", "linha_flop", "linha_turn", "linha_atual", "tam_flop", "tam_turn", "enf_flop", "enf_turn",
              "acao", "tamanho", "tamanho_enfrentado", "decisao_n", "checou_antes", "resposta", "_agrupar"}
 SITU = "CASE WHEN situacao = 'livre' THEN 'livre' ELSE 'enfrenta' END"
+# as duas medidas do tamanho na MDA: (coluna da agressao dele, coluna da enfrentada, faixas). "" = fracao do pote
+# (o raise: aumento / (pote + call)); "_x" = so raise, em vezes a aposta anterior (bet nao tem x e fica de fora)
+MEDIDAS_MDA = {"": ("tamanho", "tamanho_enfrentado", CASE_H2N), "_x": ("raise_x", "raise_x_enfrentado", CASE_X)}
 
 
 def _caminho(caminho: dict, ate: str) -> dict:
@@ -666,6 +818,19 @@ def _caminho(caminho: dict, ate: str) -> dict:
     return filtros
 
 
+def _bet_antes(corpo: dict, rua: str, w: str, p: list) -> tuple[str, list]:
+    """No BC/BF/BR (e XRC...): so as maos em que a bet/raise DELE antes, nesta rua, foi de uma destas faixas.
+    bet_antes = {"rua": "flop", "atual": "B", "faixas": ["0,41–0,60"]}; os outros nos da rua nao mudam."""
+    b = corpo.get("bet_antes")
+    if not isinstance(b, dict) or b.get("rua") != rua or not b.get("atual") or not b.get("faixas"):
+        return w, p
+    faixas = [str(f) for f in b["faixas"] if str(f) in {nome for _, nome, _ in FAIXAS_H2N}]
+    if not faixas:
+        return w, p
+    cond = f"(linha_atual != ? OR {CASE_H2N.format(col='tam_atual')} IN ({','.join('?' * len(faixas))}))"
+    return w + _e(w) + cond, p + [str(b["atual"]), *faixas]
+
+
 def mda(con: sqlite3.Connection, corpo: dict) -> dict:
     """Por rua, os nos da arvore e, em cada no, as acoes; Bet/Raise abertos por tamanho (com all-in a parte) e,
     para quem enfrenta, as acoes por tamanho enfrentado."""
@@ -673,42 +838,46 @@ def mda(con: sqlite3.Connection, corpo: dict) -> dict:
     caminho = corpo.get("caminho") or {}
     saida: dict = {}
     for rua in ("flop", "turn", "river"):
-        w, p = where({**externos, **_caminho(caminho, rua), "rua": [rua]})
+        w, p = _bet_antes(corpo, rua, *where({**externos, **_caminho(caminho, rua), "rua": [rua]}))
         nos: dict[str, dict] = {}
 
         def no(lf, lt, atual, situ) -> dict:
             prefixo = [x for x in ((lf,) if rua == "turn" else (lf, lt) if rua == "river" else ()) if x is not None]
             chave = "|".join(prefixo) + "#" + atual + "#" + situ
             return nos.setdefault(chave, {"chave": chave, "prefixo": prefixo, "atual": atual, "situ": situ, "n": 0,
-                                          "acoes": {}, "tamanhos": {}, "enfrentado": {}})
+                                          "acoes": {}, "tamanhos": {}, "enfrentado": {}, "tamanhos_x": {}, "enfrentado_x": {}})
 
         for lf, lt, atual, situ, acao, n in con.execute(
                 f"SELECT linha_flop, linha_turn, linha_atual, {SITU}, acao, count(*) FROM decisoes{w} GROUP BY 1, 2, 3, 4, 5", p):
             d = no(lf, lt, atual, situ)
             d["n"] += n
             d["acoes"][acao] = n
-        for lf, lt, atual, situ, acao, faixa, allin, n, folds, c1, c2, c3, aum, pf, pc, pr, resp, ev, tam in con.execute(
-                f"SELECT linha_flop, linha_turn, linha_atual, {SITU}, acao, {CASE_H2N.format(col='tamanho')}, allin, "
-                # CASE e nao sum(x = y): com tudo NULL (ninguem levou raise) o sum devolve NULL em vez de 0
-                "count(*), " + ", ".join(f"sum(CASE WHEN {cond} THEN 1 ELSE 0 END)" for cond in (
-                    "resposta = 'todos foldam'", "resposta = 'pago' AND n_calls = 1", "resposta = 'pago' AND n_calls = 2",
-                    "resposta = 'pago' AND n_calls >= 3", "resposta = 'aumentado'",
-                    "prox_acao = 'Fold'", "prox_acao = 'Call'", "prox_acao = 'Raise'", "resposta IS NOT NULL")) + ", "
-                # EV do blefe e bet media como na Resposta ao sizing do Estudo: so as bets que a mesa respondeu
-                f"sum(CASE WHEN resposta IS NOT NULL THEN {EV_BLEFE} ELSE 0 END), "
-                "sum(CASE WHEN resposta IS NOT NULL THEN risco ELSE 0 END) "
-                f"FROM decisoes{w}{_e(w)}acao IN ('Bet', 'Raise') AND tamanho IS NOT NULL GROUP BY 1, 2, 3, 4, 5, 6, 7", p):
-            chave = faixa + ("|AI" if allin else "")
-            no(lf, lt, atual, situ)["tamanhos"].setdefault(acao, {})[chave] = {
-                "n": n, "todos foldam": folds, "1 call": c1, "2 calls": c2, "3+ calls": c3, "aumentado": aum,
-                "depois": {"Fold": pf, "Call": pc, "Raise": pr}, "respondidas": resp, "ev": ev, "tam": tam}
-        for lf, lt, atual, situ, faixa, acao, n, precisa in con.execute(
-                f"SELECT linha_flop, linha_turn, linha_atual, {SITU}, {CASE_H2N.format(col='tamanho_enfrentado')}, acao, "
-                f"count(*), sum(risco_enfrentado / (1 + risco_enfrentado)) FROM decisoes{w}{_e(w)}situacao != 'livre' "
-                "AND tamanho_enfrentado IS NOT NULL GROUP BY 1, 2, 3, 4, 5, 6", p):
-            d = no(lf, lt, atual, situ)["enfrentado"].setdefault(faixa, {"precisa": 0.0})
-            d[acao] = n
-            d["precisa"] += precisa  # soma de bet/(1+bet) mao a mao: dividido pelo n, o fold que empata um blefe
+        for sufixo, (col, col_enf, case) in MEDIDAS_MDA.items():
+            for lf, lt, atual, situ, acao, faixa, allin, n, folds, c1, c2, c3, aum, pf, pc, pr, resp, ev, tam in con.execute(
+                    f"SELECT linha_flop, linha_turn, linha_atual, {SITU}, acao, {case.format(col=col)}, allin, "
+                    # CASE e nao sum(x = y): com tudo NULL (ninguem levou raise) o sum devolve NULL em vez de 0
+                    "count(*), " + ", ".join(f"sum(CASE WHEN {cond} THEN 1 ELSE 0 END)" for cond in (
+                        "resposta = 'todos foldam'", "resposta = 'pago' AND n_calls = 1", "resposta = 'pago' AND n_calls = 2",
+                        "resposta = 'pago' AND n_calls >= 3", "resposta = 'aumentado'",
+                        "prox_acao = 'Fold'", "prox_acao = 'Call'", "prox_acao = 'Raise'", "resposta IS NOT NULL")) + ", "
+                    # EV do blefe e bet media como na Resposta ao sizing do Estudo: so as bets que a mesa respondeu
+                    f"sum(CASE WHEN resposta IS NOT NULL THEN {EV_BLEFE} ELSE 0 END), "
+                    "sum(CASE WHEN resposta IS NOT NULL THEN risco ELSE 0 END) "
+                    f"FROM decisoes{w}{_e(w)}acao IN ('Bet', 'Raise') AND {col} IS NOT NULL GROUP BY 1, 2, 3, 4, 5, 6, 7", p):
+                chave = faixa + ("|AI" if allin else "")
+                no(lf, lt, atual, situ)["tamanhos" + sufixo].setdefault(acao, {})[chave] = {
+                    "n": n, "todos foldam": folds, "1 call": c1, "2 calls": c2, "3+ calls": c3, "aumentado": aum,
+                    "depois": {"Fold": pf, "Call": pc, "Raise": pr}, "respondidas": resp, "ev": ev, "tam": tam}
+            for lf, lt, atual, situ, faixa, acao, n, precisa, ev in con.execute(
+                    f"SELECT linha_flop, linha_turn, linha_atual, {SITU}, {case.format(col=col_enf)}, acao, "
+                    f"count(*), sum(risco_enfrentado / (1 + risco_enfrentado)), "
+                    # o blefe do agressor contra ESTE jogador: +1 pote se ele folda, -o que o agressor arriscou se nao
+                    "sum(CASE WHEN acao = 'Fold' THEN 1.0 ELSE -coalesce(risco_enfrentado, 0) END) "
+                    f"FROM decisoes{w}{_e(w)}situacao != 'livre' AND {col_enf} IS NOT NULL GROUP BY 1, 2, 3, 4, 5, 6", p):
+                d = no(lf, lt, atual, situ)["enfrentado" + sufixo].setdefault(faixa, {"precisa": 0.0, "ev": 0.0})
+                d[acao] = n
+                d["precisa"] += precisa  # soma de bet/(1+bet) mao a mao: dividido pelo n, o fold que empata um blefe
+                d["ev"] += ev
         saida[rua] = sorted(nos.values(), key=lambda d: (-sum(x["n"] for x in nos.values() if x["prefixo"] == d["prefixo"]),
                                                           d["prefixo"], len(d["atual"]), d["situ"] != "livre", d["atual"]))
     return saida
@@ -1035,7 +1204,7 @@ def opcoes(con: sqlite3.Connection) -> dict:
     datas = con.execute("SELECT min(data), max(data) FROM decisoes").fetchone()
     return {"lista": lista, "faixa": faixa, "faixas": [nome for _, nome, _ in FAIXAS],
             "codigos": {nome: cod for _, nome, cod in FAIXAS + FAIXAS_H2N}, "tags": tags, "datas": datas,
-            "faixas_h2n": [nome for _, nome, _ in FAIXAS_H2N],
+            "faixas_h2n": [nome for _, nome, _ in FAIXAS_H2N], "faixas_x": [n for _, n in FAIXAS_X],
             "forcas": decisoes.FORCAS, "draws": decisoes.DRAWS, "maos": n_maos}
 
 
@@ -1115,7 +1284,8 @@ class Handler(SimpleHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(corpo)
             return None
-        rotas = {"/api/consulta": consultar, "/api/linha": linha, "/api/painel": painel, "/api/mda": mda,
+        rotas = {"/api/consulta": consultar, "/api/linha": linha, "/api/painel": painel, "/api/garimpo": garimpo, "/api/mda": mda,
+                 "/api/limites": limites,
                  "/api/leaks": lambda con, filtros: spots(leaks(con, filtros)),
                  "/api/maos": maos, "/api/mao": mao,
                  "/api/jogadores": jogadores, "/api/juntar": juntar, "/api/conferir": conferir, "/api/marcar": marcar, "/api/parecer_txt": parecer_txt,
@@ -1138,8 +1308,16 @@ def main(argv: list[str]) -> int:
     tracker.abrir().close()  # garante o esquema (e a coluna obs) antes de servir
     # ponytail: uma conexao para todas as threads; ok para um usuario local, um pool se um dia for multiusuario
     Handler.con = sqlite3.connect(RAIZ / "bombpot.db", check_same_thread=False, timeout=30)
-    servidor = ThreadingHTTPServer(("127.0.0.1", porta), Handler)
     url = f"http://127.0.0.1:{porta}/"
+    # no Windows o SO_REUSEADDR deixa dois servidores na mesma porta e o pedido cai no velho, com o codigo antigo
+    # (29/out: a aba Tendencias vazia). Porta ocupada = ja tem um aberto: avisa e abre o navegador nele.
+    ThreadingHTTPServer.allow_reuse_address = os.name != "nt"
+    try:
+        servidor = ThreadingHTTPServer(("127.0.0.1", porta), Handler)
+    except OSError:
+        print(f"Ja tem um BombPot Tracker aberto em {url}. Para carregar codigo novo, feche a janela dele e abra de novo.")
+        webbrowser.open(url)
+        return 1
     print(f"BombPot Tracker em {url} (Ctrl+C para parar)")
     webbrowser.open(url)
     try:

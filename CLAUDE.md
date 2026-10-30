@@ -24,7 +24,9 @@ nicks.py       fiscalizacao dos nicks: grupos, grafia real, ensino do caderno do
 auditar.py     invariantes de todas as maos (acao ilegal, cartas repetidas, saldo x cartas, fold = -8 BB, print
                ausente, leitor nao aceito...); informativas: cartas duvidosas, hora estranha, excluidas
 decisoes.py    tabela derivada `decisoes`: uma linha por decisao pos-flop, com contexto, forca,
-               resposta da mesa, lucro, linhas, texturas e data; mao com erro conferido fica fora (SEM_ERRO)
+               resposta da mesa, lucro, linhas, texturas e data; mao com erro conferido fica fora (SEM_ERRO);
+               das ruas anteriores: tam_* (ultima agressao dele, % do pote), enf_* (a que pagou) e, se deu raise ali,
+               enf_raise_* (a bet que aumentou) e x_* (o raise em vezes a aposta)
                + tabela `ruas` (`ruas_da_mao`): por mao e street, a 1a bet (quem, tamanho), o 1o raise em vezes a bet, o
                re-raise em vezes o raise, quantos pagaram,
                se foi do agressor anterior e como terminou -- o filtro do Estudo
@@ -39,7 +41,14 @@ servidor.py    site local (127.0.0.1:8770): Estudo = `linha()` (a historia da ma
                contagem das outras respostas valendo; `maos_da_linha`); painel, exportar;
                aba MDA (`mda()`); Voce x populacao (`leaks()`); aba Conferir (`conferir()`/`marcar()`, taxa de erro
                Clopper-Pearson so das sorteadas); selo (`saude()`); refaz as derivadas por PRAGMA data_version, so se a
-               `impressao()` (tabelas lidas + codigo) mudou (tabela `derivadas`); aba Meus leaks = `spots(leaks())`;
+               `impressao()` (tabelas lidas + codigo) mudou (tabela `derivadas`); aba Tendencias = `garimpo()` (as
+               linhas da MDA pelo lucro medio, e onde continuar rende menos; as mesmas por bet x raise, G_BET/G_RAISE,
+               e o quadro bet x raise de cada linha) + `painel()`; "Voce x populacao"
+               (`spots(leaks())`) oculto por MOSTRAR_LEAKS no app.js ate ter volume de maos do dono;
+               aba Limites (`limites()`): maos por SB/BB/STR (ante) e moeda, mao a mao: BB = o bomb pot de cada jogador / 8,
+               a ante do limite e a da mesa normal (= SB), nao a do bomb pot;
+               ante em dinheiro do .txt (mao marcada sem .txt: relida do print), conferida pelo stack $ / stack BB;
+               mao lida em BB (sem moeda no print) entra pelo limite do .txt ($0.10/$0.20, convencao do export);
                aba Conferir modo .txt (`conferir_txt`/`parecer_txt`): a fila `fila_txt.json` (fora do git) com o achado,
                o .txt de antes e o de agora; o parecer vai para `pareceres_txt` (nao entra na taxa de erro);
                Ver mãos (`maos()`: Estudo ou nó da MDA, 10 por vez, todas até 1.000) e replayer (`mao()`/`quadros()`:

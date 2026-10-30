@@ -1,4 +1,4 @@
-// BombPot Tracker: o Estudo filtra a história da mão (POST /api/linha); MDA, Meus leaks, Jogadores e Conferir têm os seus.
+// BombPot Tracker: o Estudo filtra a história da mão (POST /api/linha); MDA, Tendências, Jogadores e Conferir têm os seus.
 // Hero e população entram juntos em tudo.
 
 // ---------------------------------------------------------------------------------------------- base
@@ -374,6 +374,11 @@ let mdaSel = null;  // { rua, chave, acao }
 let mdaDados = null;
 const ruasAbertas = new Set(['flop']);  // o flop começa aberto; turn e river, minimizados
 let separarAI = false;          // sempre começa desligado: a bet all-in entra na faixa do tamanho dela
+let medidaX = false;            // o raise em vezes a aposta anterior (true) ou em fração do pote (false)
+let betAntes = null;            // { rua, atual, faixas }: no BC/BF/BR, só a bet dele (antes do raise) destas faixas
+// as faixas da medida escolhida, da maior para a menor; o x só existe no raise
+const faixasMedida = () => (medidaX ? [...opcoes.faixas_x].reverse() : FAIXAS_MDA());
+const rotFaixa = f => [el('b', { textContent: cod(f) }), cod(f) !== f ? el('small', { textContent: f }) : null];
 let buscaLinha = '';            // a linha digitada na busca: os boxes mostram só as que começam assim
 // "x - b", "XB" e "X B" são a mesma linha: só as letras contam ("(sem bet)" fica de fora)
 const normLinha = s => s.replace(/\(.*?\)/g, '').toUpperCase().replace(/[^XBCRF]/g, '');
@@ -384,7 +389,15 @@ function escolherLinha({ rua, no, a }) {
   ruasAbertas.add(rua);
   mdaSel = { rua, chave: no.chave, acao: a };
   buscaLinha = rotuloLinha(no, a);
+  // a bet de antes vale para BF/BC/BR do mesmo nó; outra linha volta sem ela
+  if (betAntes && (betAntes.rua !== rua || betAntes.atual !== no.atual)) { betAntes = null; consultar(); return; }
   desenharMda(true);
+}
+function alternarBetAntes(rua, atual, faixa) {
+  const atuais = betAntes?.rua === rua && betAntes.atual === atual ? betAntes.faixas : [];
+  const nova = faixa === null ? [] : atuais.includes(faixa) ? atuais.filter(f => f !== faixa) : [...atuais, faixa];
+  betAntes = nova.length ? { rua, atual, faixas: nova } : null;
+  consultar();
 }
 
 // As possibilidades que sobram para o que foi digitado, das mais jogadas para as menos.
@@ -436,6 +449,7 @@ function voltarAoFlop() {
   salvarCaminho();
   buscaLinha = '';
   mdaSel = null;
+  betAntes = null;
   ruasAbertas.add('flop');
   consultar();
 }
@@ -457,6 +471,7 @@ function afunilar(rua, linha, faixa, lado) {
   if (rua === 'flop') delete caminho.turn;  // mudar o flop invalida o que estava escolhido no turn
   salvarCaminho();
   mdaSel = null;
+  betAntes = null;  // não segue para a rua seguinte: sem linha aberta, ficaria filtrando o box escondido
   consultar();
 }
 function tirarCaminho(rua) {
@@ -540,7 +555,8 @@ function colunaMda(rua, nos) {
 
 // Com o all-in junto (o padrão), "B50" soma "B50" e "B50|AI": a bet all-in conta no tamanho dela.
 function tamanhosDaLinha(tam) {
-  if (separarAI) return [...FAIXAS_MDA(), ...FAIXAS_MDA().map(f => f + '|AI')].filter(k => tam[k]).map(k => [k, tam[k]]);
+  const faixas = faixasMedida();
+  if (separarAI) return [...faixas, ...faixas.map(f => f + '|AI')].filter(k => tam[k]).map(k => [k, tam[k]]);
   const soma = (a, b) => {
     if (!a || !b) return a || b;
     const s = {};
@@ -548,7 +564,7 @@ function tamanhosDaLinha(tam) {
     s.depois = { Fold: a.depois.Fold + b.depois.Fold, Call: a.depois.Call + b.depois.Call, Raise: a.depois.Raise + b.depois.Raise };
     return s;
   };
-  return FAIXAS_MDA().map(f => [f, soma(tam[f], tam[f + '|AI'])]).filter(([, d]) => d);
+  return faixas.map(f => [f, soma(tam[f], tam[f + '|AI'])]).filter(([, d]) => d);
 }
 
 // O painel embaixo dos três boxes: bet sizes (Bet/Raise) ou a resposta por tamanho enfrentado (Fold/Call/Raise).
@@ -558,12 +574,20 @@ function detalheMda() {
   if (!no) return null;
   const acao = mdaSel.acao, rua = mdaSel.rua, seguinte = rua !== 'river';
   const linhaAtual = no.atual + LETRA_ACAO[acao];
+  const aposta = acao === 'Bet' || acao === 'Raise';
+  // o x só vale para raise: o raise dele, ou o raise que ele enfrenta
+  const temX = Object.keys(aposta ? no.tamanhos_x?.[acao] ?? {} : no.enfrentado_x ?? {}).length > 0;
+  const emX = medidaX && temX;
+  // contra o que ele decide: só raise (BF/BC/BR...), só bet, ou os dois misturados
+  const somaEnf = e => Object.values(e ?? {}).reduce((s, d) => s + (d.Fold ?? 0) + (d.Call ?? 0) + (d.Raise ?? 0), 0);
+  const nRaise = somaEnf(no.enfrentado_x), nTodas = somaEnf(no.enfrentado);
+  const enfrentado = !nRaise ? 'Bet enfrentada' : nRaise >= nTodas ? 'Raise enfrentado' : 'Bet ou raise enfrentado';
   const botaoAfunilar = (faixa, lado) => seguinte ? el('button', { className: 'ver', type: 'button', textContent: `afunilar → ${NOME_RUA[rua === 'flop' ? 'turn' : 'river']}`,
     title: `Mostrar o ${rua === 'flop' ? 'turn' : 'river'} só de quem fez esta linha${faixa ? ` com ${cod(faixa)}` : ''}`,
     onclick: () => afunilar(rua, linhaAtual, faixa, lado) }) : el('span');
   const corpo = el('tbody');
   let cab, nota;
-  if (acao === 'Bet' || acao === 'Raise') {
+  if (aposta) {
     const linhaBet = (k, d) => {  // k = "faixa" ou "faixa|AI"; null = o Total (todas as faixas)
       const [faixa, ai] = (k ?? '').split('|');
       const cel = n => el('td', { className: 'num' + (d.n < AMOSTRA_MINIMA ? ' fraca' : ''), title: tituloIC(n, d.n) }, [
@@ -574,7 +598,7 @@ function detalheMda() {
       const ev = d.respondidas ? 100 * d.ev / d.respondidas : 0, fold = pct(d['todos foldam'], d.respondidas);
       const fraca = d.respondidas < AMOSTRA_MINIMA ? ' fraca' : '';
       corpo.append(el('tr', { className: k ? '' : 'geral' }, [
-        el('th', {}, [el('span', { className: 'tam' }, k ? [el('b', { textContent: cod(faixa) + (ai ? '-AI' : '') }), el('small', { textContent: faixa + (ai ? ' · all-in' : '') })]
+        el('th', {}, [el('span', { className: 'tam' }, k ? [el('b', { textContent: cod(faixa) + (ai ? '-AI' : '') }), el('small', { textContent: (cod(faixa) !== faixa ? faixa : '') + (ai ? ' · all-in' : '') })]
           : [el('b', { textContent: 'Total' }), el('small', { textContent: 'todos os tamanhos' })])]),
         el('td', { className: 'num', title: `${d.n} de ${no.n} decisões desta situação` }, [el('b', { textContent: `${fmt(100 * d.n / no.n, 1)}%` }), el('small', { textContent: ` ${d.n}` })]),
         el('td', { className: 'num' + fraca, title: tituloIC(d['todos foldam'], d.respondidas) }, [
@@ -587,12 +611,13 @@ function detalheMda() {
         el('td', { className: 'num', title: 'Quando levou raise, o que o apostador fez depois' }, [totalDep
           ? `F ${pct(dep.Fold, totalDep)}% · C ${pct(dep.Call, totalDep)}% · R ${pct(dep.Raise, totalDep)}%` : '—']),
         // faixa feita só de bets all-in (somadas pelo "all-in junto"): ninguém aposta no turn depois, afunilar daria vazio
-      el('td', {}, [ai || (k && !separarAI && !(no.tamanhos[acao] ?? {})[faixa]) ? el('span') : botaoAfunilar(k ? faixa : null, 'aposta'),
+      // em x o afunilar não vale por faixa: o caminho guarda o tamanho em fração do pote
+      el('td', {}, [ai || (k && emX) || (k && !separarAI && !(no.tamanhos[acao] ?? {})[faixa]) ? el('span') : botaoAfunilar(k ? faixa : null, 'aposta'),
         el('button', { className: 'ver', type: 'button', textContent: 'mãos', title: k ? `As mãos com ${cod(faixa)}${ai ? ' all-in' : ''}` : 'Todas as mãos desta linha',
-          onclick: () => verMaosMda(k) })]),
+          onclick: () => verMaosMda(k, emX) })]),
       ]));
     };
-    const tams = tamanhosDaLinha(no.tamanhos[acao] ?? {});
+    const tams = tamanhosDaLinha((emX ? no.tamanhos_x : no.tamanhos)[acao] ?? {});
     if (tams.length > 1) {  // o conjunto de todas as bets desta linha
       const t = { depois: { Fold: 0, Call: 0, Raise: 0 } };
       for (const [, d] of tams) {
@@ -602,14 +627,17 @@ function detalheMda() {
       linhaBet(null, t);
     }
     for (const [k, d] of tams) linhaBet(k, d);
-    cab = ['Tamanho', 'Freq.', 'Todos foldam', 'Precisa foldar', 'EV blefe', '1 call', '2 calls', '3+ calls', 'Aumentado', 'Depois do raise (o apostador)', ''];
-    nota = 'Freq. = quantas vezes o jogador fez esta bet com este tamanho, entre todas as decisões desta situação (como a coluna "Fre" do H2N). '
+    cab = [emX ? 'Raise (× a aposta)' : 'Tamanho', 'Freq.', 'Todos foldam', 'Precisa foldar', 'EV blefe', '1 call', '2 calls', '3+ calls', 'Aumentado', 'Depois do raise (o apostador)', ''];
+    nota = (acao === 'Raise' ? (emX ? 'Tamanho do raise em vezes a aposta anterior: o total do jogador na rua ÷ a aposta que estava na mesa (bet 10, raise para 30 = 3x). '
+        : 'Tamanho do raise em fração do pote: o aumento ÷ (pote + call) (bet 10 em 100, raise para 30 = 20 ÷ 120 = B10). ') : '')
+      + 'Freq. = quantas vezes o jogador fez esta bet com este tamanho, entre todas as decisões desta situação (como a coluna "Fre" do H2N). '
       + (separarAI ? '"-AI" = all-in, fora da conta do tamanho. ' : 'As bets all-in estão somadas na faixa do tamanho delas (botão "All-in separado" para ver à parte). ')
       + 'Todos foldam fica verde quando passa do "precisa foldar" (bet ÷ (1 + bet)); EV blefe, em % do pote: +1 pote se todos foldam, −a bet se não. '
       + 'Afunilar segue para a rua seguinte só quem fez essa bet e não levou raise.';
   } else {
-    const enf = no.enfrentado ?? {};
-    const faixasEnf = FAIXAS_MDA().filter(f => enf[f]);
+    const enf = (emX ? no.enfrentado_x : no.enfrentado) ?? {};
+    const faixasEnf = faixasMedida().filter(f => enf[f]);
+    const ev = (d, n) => (n ? 100 * (d.ev ?? 0) / n : 0);
     const linhaEnf = f => {  // f = a faixa enfrentada; null = o Total
       const d = f ? enf[f] : faixasEnf.reduce((t, x) => {
         for (const [c, v] of Object.entries(enf[x])) t[c] = (t[c] ?? 0) + v;
@@ -619,20 +647,28 @@ function detalheMda() {
       const cel = (x, cls = '') => el('td', { className: 'num' + (n < AMOSTRA_MINIMA ? ' fraca' : ''), title: tituloIC(x ?? 0, n) }, [
         el('b', { className: cls, textContent: `${pct(x ?? 0, n)}%` }), el('small', { textContent: ` ${x ?? 0}` })]);
       corpo.append(el('tr', { className: f ? '' : 'geral' }, [
-        el('th', {}, [el('span', { className: 'tam' }, f ? [el('b', { textContent: cod(f) }), el('small', { textContent: f })]
+        el('th', {}, [el('span', { className: 'tam' }, f ? rotFaixa(f)
           : [el('b', { textContent: 'Total' }), el('small', { textContent: 'todos os tamanhos' })])]),
         el('td', { className: 'num' }, [el('b', { textContent: String(n) })]),
         cel(d.Fold, acao === 'Fold' ? 'destaque' : ''), cel(d.Call, acao === 'Call' ? 'destaque' : ''), cel(d.Raise, acao === 'Raise' ? 'destaque' : ''),
         el('td', { className: 'num', title: 'média, mão a mão, de bet ÷ (1 + bet)' }, [`${pct(d.precisa, n)}%`]),
-        el('td', {}, [acao === 'Call' && d.Call ? botaoAfunilar(f, 'pagou') : el('span'),
-          el('button', { className: 'ver', type: 'button', textContent: 'mãos', title: f ? `As mãos contra ${cod(f)}` : 'Todas as mãos desta linha', onclick: () => verMaosMda(f) })]),
+        el('td', { className: 'num' + (n < AMOSTRA_MINIMA ? ' fraca' : ''), title: 'EV do blefe do agressor contra este jogador, em % do pote: +1 pote quando ele folda, −o que o agressor arriscou quando não' }, [
+          el('b', { className: ev(d, n) > 2 ? 'bom' : ev(d, n) < -2 ? 'ruim' : 'neutro', textContent: n ? `${ev(d, n) >= 0 ? '+' : ''}${fmt(ev(d, n), 0)}` : '—' })]),
+        el('td', {}, [acao === 'Call' && d.Call && !(f && emX) ? botaoAfunilar(f, 'pagou') : el('span'),
+          el('button', { className: 'ver', type: 'button', textContent: 'mãos', title: f ? `As mãos contra ${cod(f)}` : 'Todas as mãos desta linha', onclick: () => verMaosMda(f, emX) })]),
       ]));
     };
     if (faixasEnf.length > 1) linhaEnf(null);
     faixasEnf.forEach(linhaEnf);
-    cab = ['Bet enfrentada', 'Decisões', 'Fold', 'Call', 'Raise', 'Precisa foldar', ''];
-    nota = 'O que o jogador fez contra cada tamanho de bet, nesta situação. "Precisa foldar" é o fold em que um blefe empata. '
-      + 'Afunilar (no call) segue para a rua seguinte só quem pagou aquele tamanho.';
+    cab = [emX ? 'Raise enfrentado (× a aposta)' : enfrentado, 'Decisões', 'Fold', 'Call', 'Raise', 'Precisa foldar', 'EV blefe', ''];
+    const contra = enfrentado === 'Raise enfrentado' ? 'raise' : enfrentado === 'Bet enfrentada' ? 'bet' : 'bet ou raise';
+    nota = (emX ? 'O que o jogador fez contra cada tamanho de raise, em vezes a aposta anterior: o total do raise na rua ÷ a aposta que estava '
+        + 'na mesa (bet 10, raise para 30 = 3x). ' + (nRaise < nTodas ? 'Só as decisões contra raise: contra bet não há x. ' : '')
+      : `O que o jogador fez contra cada tamanho de ${contra}, nesta situação, em fração do pote`
+        + (nRaise ? ': no raise, o aumento ÷ (pote + call) (bet 10 em 100, raise para 30 = 20 ÷ 120 = B10). ' : '. '))
+      + '"Precisa foldar" é o fold em que um blefe empata (no raise, conta o call embutido). '
+      + 'EV blefe, em % do pote, é o lado de quem apostou: +1 pote quando o jogador folda, −o que o agressor arriscou quando não; verde = blefar contra ele dá lucro. '
+      + (emX ? 'Afunilar por tamanho só na medida em % do pote.' : 'Afunilar (no call) segue para a rua seguinte só quem pagou aquele tamanho.');
   }
   // B - B no turn: qual foi a bet do flop? O tamanho vira filtro da linha (o mesmo "afunilar", sem sair da linha).
   const seletores = no.prefixo.map((lin, i) => {
@@ -648,11 +684,29 @@ function detalheMda() {
         ...opcoes.faixas_h2n.map(f => el('button', { className: 'chip', type: 'button', ariaPressed: String(atual.includes(f)),
           onclick: () => alternarFaixaAnterior(r, lin, f, lado) }, [`${cod(f)} `, el('small', { textContent: f })]))])]);
   }).filter(Boolean);
+  // BC/BF/BR (e XRC...): a bet (ou o raise) que o jogador fez nesta rua antes de levar raise
+  const ultAtual = no.atual.slice(-1);
+  if (ultAtual === 'B' || ultAtual === 'R') {
+    const fez = ultAtual === 'B' ? 'bet' : 'raise';
+    const atual = betAntes?.rua === rua && betAntes.atual === no.atual ? betAntes.faixas : [];
+    seletores.push(el('div', { className: 'mda-sel' + (atual.length ? ' ativo' : ''),
+      title: `Só as mãos em que a ${fez} que o jogador fez no ${NOME_RUA[rua].toLowerCase()}, antes de levar o raise, foi de um destes tamanhos (fração do pote; marque vários para ver o conjunto). Muda só as linhas que começam com ${no.atual}.` }, [
+      el('span', { textContent: `${fez} que fez antes do raise (${no.atual}):` }),
+      el('div', { className: 'chips' }, [
+        el('button', { className: 'chip', type: 'button', textContent: 'todos', ariaPressed: String(!atual.length), onclick: () => alternarBetAntes(rua, no.atual, null) }),
+        ...opcoes.faixas_h2n.map(f => el('button', { className: 'chip', type: 'button', ariaPressed: String(atual.includes(f)),
+          onclick: () => alternarBetAntes(rua, no.atual, f) }, [`${cod(f)} `, el('small', { textContent: f })]))])]));
+  }
   return el('section', { className: 'card mda-detalhe' }, [
     seletores.length ? el('div', { className: 'mda-seletores' }, seletores) : null,
     el('div', { className: 'mda-detalhe-cab' }, [
       el('h3', {}, [`${NOME_RUA[rua]} · ${rotuloLinha(no, acao)}`, el('small', { textContent: ` ${descreverNo(no)} · ${pct(no.acoes[acao], no.n)}% (${no.acoes[acao]} de ${no.n})` })]),
-      el('div', {}, [el('button', { className: 'ver', type: 'button', textContent: 'ver mãos', title: 'As mãos desta linha (todos os tamanhos)',
+      el('div', {}, [temX ? el('div', { className: 'seg', role: 'group', 'aria-label': 'Medida do raise' }, [
+          el('button', { type: 'button', textContent: '% do pote', ariaPressed: String(!medidaX), title: 'O raise em fração do pote: aumento ÷ (pote + call)',
+            onclick: () => { medidaX = false; desenharMda(); } }),
+          el('button', { type: 'button', textContent: '× a aposta', ariaPressed: String(medidaX), title: 'O raise em vezes a aposta anterior: total do raise ÷ a aposta na mesa',
+            onclick: () => { medidaX = true; desenharMda(); } })]) : null,
+        el('button', { className: 'ver', type: 'button', textContent: 'ver mãos', title: 'As mãos desta linha (todos os tamanhos)',
         onclick: () => verMaosMda(null) }), botaoAfunilar(null, 'aposta'),
         el('button', { className: 'ver', type: 'button', textContent: 'fechar', onclick: () => { mdaSel = null; desenharMda(); } })])]),
     corpo.children.length ? el('div', { className: 'rolar' }, [el('table', {}, [
@@ -662,7 +716,7 @@ function detalheMda() {
 }
 
 // As mãos da linha aberta embaixo dos boxes (todos os tamanhos, ou só uma faixa da tabela), com o replayer.
-function verMaosMda(faixa) {
+function verMaosMda(faixa, emX = false) {
   const no = mdaDados?.[mdaSel?.rua]?.find(n => n.chave === mdaSel.chave);
   const alvo = $('mda-maos');
   if (!no || !alvo) return;
@@ -670,7 +724,7 @@ function verMaosMda(faixa) {
   alvo.replaceChildren(
     el('h4', { textContent: `Mãos · ${NOME_RUA[mdaSel.rua]} · ${rotuloLinha(no, mdaSel.acao)}${faixa ? ` · ${cod(nome)}${ai ? ' all-in' : ''}` : ''}` }),
     painelMaos({ filtros, mda: { rua: mdaSel.rua, prefixo: no.prefixo, atual: no.atual, situ: no.situ, acao: mdaSel.acao,
-      caminho, faixa, separar_ai: separarAI } }, '', true));
+      caminho, faixa, separar_ai: separarAI, bet_antes: betAntes, medida: faixa && emX ? 'x' : null } }, '', true));
   alvo.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
 }
 
@@ -691,7 +745,7 @@ function legendaMda() {
 }
 
 async function consultarMda(meu) {
-  const r = await (await fetch('/api/mda', { method: 'POST', body: JSON.stringify({ filtros, caminho }) })).json();
+  const r = await (await fetch('/api/mda', { method: 'POST', body: JSON.stringify({ filtros, caminho, bet_antes: betAntes }) })).json();
   if (meu !== pedido) return;
   document.body.classList.remove('carregando');
   if (r.erro) { $('mda').replaceChildren(el('p', { className: 'nota', textContent: 'Erro: ' + r.erro })); return; }
@@ -1304,7 +1358,7 @@ async function abrirReplayer(lista, inicio) {
 // ------------------------------------------------------------------------- consulta e desenho
 
 let pedido = 0;
-let vista = ['painel', 'mda', 'jogadores', 'conferir'].includes(lerLocal('bp.vista2')) ? lerLocal('bp.vista2') : 'estudo';
+let vista = ['painel', 'mda', 'jogadores', 'limites', 'conferir'].includes(lerLocal('bp.vista2')) ? lerLocal('bp.vista2') : 'estudo';
 let filtrosPainel = lerLocal('bp.filtrosPainel') ?? {};  // { data: { min, max } }
 
 async function consultar() {
@@ -1315,6 +1369,7 @@ async function consultar() {
   if (vista === 'painel') return consultarPainel(meu);
   if (vista === 'mda') return consultarMda(meu);
   if (vista === 'jogadores') return consultarJogadores(meu);
+  if (vista === 'limites') return consultarLimites(meu);
   if (vista === 'conferir') return consultarConferir(meu);
   const r = await fetch('/api/linha', { method: 'POST', body: JSON.stringify({ linha: linhaSel }) }).then(x => x.json());
   if (meu !== pedido) return;  // chegou uma consulta mais nova enquanto esta voltava
@@ -1336,11 +1391,162 @@ function barraPainel() {
     el('div', { className: 'faixa' }, [data('min', 'Data inicial'), data('max', 'Data final')])]);
 }
 
+// O compilado das Tendências: as linhas da MDA pelo lucro médio a partir da decisão. Fold rende 0 por definição, então
+// call/raise abaixo de 0 perdem para o fold. Cada linha abre as mãos dela.
+// a bet e o raise de uma linha do garimpo (G_BET/G_RAISE no servidor): a bet é dele quando apostou (Bet) ou quando a bet
+// dele levou raise; senão é a que ele enfrenta. O raise é o dele (Raise) ou o que ele levou, em vezes a aposta.
+const betDele = l => l.acao === 'Bet' || (l.acao === 'Raise' ? /[BR]$/.test(l.atual ?? '') : !!l.raise);
+const rotBet = l => (l.bet ? `${betDele(l) ? 'fez' : 'contra'} ${cod(l.bet)}` : null);
+const rotRaise = l => (l.raise ? `${l.acao === 'Raise' ? 'raise' : 'levou raise'} ${l.raise}` : null);
+// uma rua anterior (G_ANTES no servidor): a bet que ele aumentou (se a última agressão dele ali foi raise), a dele (bet)
+// ou a que ele pagou; e o raise dele ali, "%|faixa" (aumento ÷ (pote + call)) ou "x|faixa" (vezes a aposta)
+const ladoAntes = letras => ({ R: 'raise', B: 'fez' })[((letras ?? '').match(/[BR]/g) ?? []).pop()] ?? 'pagou';
+const rotRaiseAntes = v => { const [m, f] = v.split('|'); return m === 'x' ? `raise ${f}` : `raise ${cod(f)} do pote`; };
+const rotAntes = (l, rua, i) => {
+  const bet = l[rua] ? `${{ raise: 'contra', fez: 'fez', pagou: 'pagou' }[ladoAntes(l.prefixo[i])]} ${cod(l[rua])}` : null;
+  const partes = [bet, l[rua + '_r'] ? rotRaiseAntes(l[rua + '_r']) : null].filter(Boolean);
+  return partes.length ? `${rua} ${partes.join(' + ')}` : null;
+};
+const rotTamanho = l => [rotAntes(l, 'flop', 0), rotAntes(l, 'turn', 1), rotBet(l), rotRaise(l)].filter(Boolean).join(' · ');
+const ladoLucro = (l, ic) => (l.media - ic > 0 ? 'bom' : l.media < 0 ? 'ruim' : 'neutro');
+const celLucro = l => {
+  const ic = 2 * l.ep;
+  return [el('b', { className: ladoLucro(l, ic), textContent: `${l.media >= 0 ? '+' : ''}${fmt(l.media, 1)}` }), el('small', { textContent: ` ±${fmt(ic, 0)}` })];
+};
+const tituloLucro = l => `${l.n} decisões; erro padrão ${fmt(l.ep, 1)} BB; o intervalo de 95% vai de ${fmt(l.media - 2 * l.ep, 1)} a ${fmt(l.media + 2 * l.ep, 1)}`;
+const corpoMaosGarimpo = l => ({ filtros: filtrosPainel, mda: { rua: l.rua, prefixo: l.prefixo, atual: l.atual, situ: l.situ, acao: l.acao, caminho: {},
+  g_flop: l.flop, g_flop_r: l.flop_r, g_turn: l.turn, g_turn_r: l.turn_r, g_bet: l.bet, g_raise: l.raise } });
+const CAMPOS_TAM = ['flop', 'flop_r', 'turn', 'turn_r', 'bet', 'raise'];
+
+// A linha aberta: o lucro de cada bet (linhas) × cada raise (colunas); "todas"/"todos" = sem separar. Nas linhas do
+// turn/river, a bet do flop (e do turn) escolhida em cima recorta o quadro. Cada célula abre as mãos.
+function quadroTamanhos(geral, rot, minimo, minimoDetalhe) {
+  const caixa = el('div');
+  const alvo = el('div', { className: 'mda-maos' });
+  const todas = [geral, ...geral.detalhe];
+  const sel = { flop: null, flop_r: null, turn: null, turn_r: null };
+  const medida = { flop: '%', turn: '%' };  // o raise da rua anterior: em % do pote ou em vezes a aposta
+  const ruasAntes = ['flop', 'turn'].filter(r => todas.some(l => l[r] || l[r + '_r']));
+  const maosDe = l => () => {
+    alvo.replaceChildren(el('h4', { textContent: `Mãos · ${NOME_RUA[l.rua]} · ${rot} · ${rotTamanho(l) || 'todos'}` }),
+      painelMaos(corpoMaosGarimpo(l), '', true));
+    alvo.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  };
+  // o resumo: o melhor de cada medida (somando as outras), do maior lucro para baixo; só com 30+ decisões (sem isso, os
+  // melhores com 10+ e o aviso de pouca amostra)
+  const melhor = (lista, nome) => {
+    if (!lista.length) return null;
+    const firmes = lista.filter(l => l.n >= minimo);
+    const top = [...(firmes.length ? firmes : lista)].sort((a, c) => c.media - a.media);
+    return el('li', {}, [el('b', { textContent: `${nome}: ` }), ...top.slice(0, 3).flatMap((l, i) => [i ? ' > ' : '',
+      el('button', { className: 'ver', type: 'button', title: tituloLucro(l), onclick: maosDe(l) }, [
+        rotTamanho(l) + ' ', ...celLucro(l), el('small', { textContent: ` (${l.n})` })])]),
+      firmes.length ? null : el('small', { className: 'muted', textContent: ` · pouca amostra (menos de ${minimo} em cada)` })]);
+  };
+  const so = (l, campos) => CAMPOS_TAM.every(c => campos.includes(c) ? !!l[c] : !l[c]);
+  const chips = (campo, valores, rotulo) => el('div', { className: 'chips' }, [null, ...valores].map(f =>
+    el('button', { className: 'chip', type: 'button', ariaPressed: String(sel[campo] === f), onclick: () => { sel[campo] = f; desenhar(); } },
+      f ? rotulo(f) : ['todas'])));
+  const desenhar = () => {
+    const daSel = todas.filter(l => ['flop', 'flop_r', 'turn', 'turn_r'].every(c => (l[c] ?? null) === sel[c]));
+    const achar = (b, r) => daSel.find(l => (l.bet ?? null) === b && (l.raise ?? null) === r);
+    const bets = [...opcoes.faixas_h2n].filter(f => todas.some(l => l.bet === f)).concat([null]);
+    const raises = opcoes.faixas_x.filter(f => todas.some(l => l.raise === f)).concat([null]);
+    const rotB = b => `${betDele({ ...geral, bet: b, raise: raises[0] }) ? 'fez' : 'contra'} ${cod(b)}`;
+    const fixas = Object.keys(sel).filter(r => sel[r]);  // as ruas anteriores escolhidas entram em toda combinação do resumo
+    const ruaSel = r => {
+      const lado = ladoAntes(geral.prefixo[r === 'flop' ? 0 : 1]);
+      const raisesR = (medida[r] === 'x' ? opcoes.faixas_x : opcoes.faixas_h2n).map(f => `${medida[r]}|${f}`)
+        .filter(v => todas.some(l => l[r + '_r'] === v));
+      const temRaise = todas.some(l => l[r + '_r']);
+      return el('div', {}, [
+        el('div', { className: 'mda-sel' + (sel[r] ? ' ativo' : '') }, [
+          el('span', { textContent: { raise: `bet do ${r} que o jogador aumentou:`, fez: `bet do ${r} (a do jogador):`, pagou: `bet do ${r} (a que pagou):` }[lado] }),
+          chips(r, opcoes.faixas_h2n.filter(f => todas.some(l => l[r] === f)), f => [`${cod(f)} `, el('small', { textContent: f })])]),
+        temRaise ? el('div', { className: 'mda-sel' + (sel[r + '_r'] ? ' ativo' : '') }, [
+          el('span', { textContent: `raise do jogador no ${r}:` }),
+          el('div', { className: 'seg' }, [['%', '% do pote'], ['x', '× a aposta']].map(([m, t]) => el('button', { type: 'button', textContent: t,
+            ariaPressed: String(medida[r] === m), onclick: () => { medida[r] = m; sel[r + '_r'] = null; desenhar(); } }))),
+          chips(r + '_r', raisesR, v => { const f = v.split('|')[1]; return medida[r] === 'x' ? [f] : [`${cod(f)} `, el('small', { textContent: f })]; })]) : '']);
+    };
+    caixa.replaceChildren(
+      el('h4', { textContent: `Por tamanho · ${NOME_RUA[geral.rua]} · ${rot}` }),
+      ...ruasAntes.map(ruaSel),
+      el('ul', { className: 'nota', style: 'padding:0 0 0 18px;margin:4px 0 8px' }, [
+        ...ruasAntes.filter(r => !sel[r]).map(r => melhor(todas.filter(l => so(l, [...fixas, r])), `Melhor bet do ${r}`)),
+        ...ruasAntes.filter(r => !sel[r + '_r']).map(r => melhor(todas.filter(l => so(l, [...fixas, r + '_r']) && l[r + '_r'].startsWith(medida[r] + '|')),
+          `Melhor raise do ${r} (${medida[r] === 'x' ? '× a aposta' : '% do pote'})`)),
+        melhor(daSel.filter(l => so(l, [...fixas, 'bet'])), `Melhor bet do ${geral.rua}`),
+        melhor(daSel.filter(l => so(l, [...fixas, 'raise'])), 'Melhor raise'),
+        melhor(daSel.filter(l => so(l, [...fixas, 'bet', 'raise'])), 'Melhor bet + raise')].filter(Boolean)),
+      el('div', { className: 'rolar' }, [el('table', {}, [
+        el('thead', {}, [el('tr', {}, [el('th', { textContent: `bet do ${geral.rua}` + (raises.length > 1 ? ` \\ raise (${geral.acao === 'Raise' ? 'do jogador' : 'que levou'})` : '') }),
+          ...raises.map(r => el('th', { className: 'num', textContent: r ?? 'todos' }))])]),
+        el('tbody', {}, bets.map(b => el('tr', {}, [
+          el('th', { textContent: b ? rotB(b) : 'todas' }),
+          ...raises.map(r => {
+            const l = achar(b, r);
+            if (!l) return el('td', { className: 'num muted', textContent: '·' });
+            return el('td', { className: 'num' + (l.n < minimo ? ' fraca' : ''), title: tituloLucro(l) }, [
+              el('button', { className: 'ver', type: 'button', onclick: maosDe(l) }, [...celLucro(l), el('small', { textContent: ` (${l.n})` })])]);
+          })])))])]),
+      el('p', { className: 'nota', style: 'padding:0', textContent: `BB por decisão ±95% (decisões). Apagado = menos de ${minimo} decisões, ainda barulho; `
+        + `· = menos de ${minimoDetalhe} decisões. Clique numa célula para ver as mãos.` }),
+      alvo);
+  };
+  desenhar();
+  return caixa;
+}
+
+function cartaoGarimpo(g, chave, titulo, sub) {
+  const linhas = g?.[chave] ?? [];
+  const minimo = g?.minimo ?? 30;
+  const corpo = el('tbody');
+  const alvo = el('div', { className: 'mda-maos' });
+  for (const l of linhas) {
+    const no = { prefixo: l.prefixo, atual: l.atual, situ: l.situ };
+    const rot = rotuloLinha(no, l.acao);
+    const tam = rotTamanho(l);
+    // clicar na linha abre, logo embaixo dela, a linha destrinchada por bet e raise (clicar de novo fecha)
+    let aberta = null;
+    const seta = el('span', { className: 'muted', textContent: l.detalhe?.length ? '▸ ' : '' });
+    const abrir = l.detalhe?.length ? e => {
+      if (e.target.closest('button')) return;
+      if (aberta) { aberta.remove(); aberta = null; seta.textContent = '▸ '; return; }
+      aberta = el('tr', {}, [el('td', { colSpan: 6, style: 'background:var(--card-2)' }, [quadroTamanhos(l, rot, minimo, g.minimo_detalhe)])]);
+      tr.after(aberta);
+      seta.textContent = '▾ ';
+    } : null;
+    const tr = el('tr', abrir ? { onclick: abrir, style: 'cursor:pointer', title: 'clique para ver quais bets e raises renderam mais' } : {}, [
+      el('th', {}, [el('span', { className: 'tam' }, [seta, el('b', { textContent: rot }), el('small', { textContent: ` ${NOME_RUA[l.rua]} · ${descreverNo(no)}` })])]),
+      el('td', { textContent: tam || 'todos' }),
+      el('td', { className: 'num' }, [el('b', { textContent: String(l.n) })]),
+      el('td', { className: 'num', title: l.freq ? `${l.freq[0]} de ${l.freq[1]} decisões nesse spot` : 'o tamanho é da própria agressão: não tem frequência' },
+        [l.freq ? `${pct(l.freq[0], l.freq[1])}%` : '—']),
+      el('td', { className: 'num', title: tituloLucro(l) }, celLucro(l)),
+      el('td', {}, [
+        el('button', { className: 'ver', type: 'button', textContent: 'mãos', onclick: () => {
+          alvo.replaceChildren(el('h4', { textContent: `Mãos · ${NOME_RUA[l.rua]} · ${rot}${tam ? ` · ${tam}` : ''}` }), painelMaos(corpoMaosGarimpo(l), '', true));
+          alvo.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        } })])]);
+    corpo.append(tr);
+  }
+  return el('section', { className: 'card' }, [
+    el('h2', {}, [titulo, el('small', { className: 'muted', textContent: ` ${sub}` })]),
+    linhas.length ? el('div', { className: 'rolar' }, [el('table', {}, [
+      el('thead', {}, [el('tr', {}, ['Linha', 'Tamanho', 'Decisões', 'Freq.', 'Lucro (BB)', ''].map(c => el('th', { textContent: c })))]), corpo])])
+      : el('p', { className: 'nota', textContent: `Nenhuma linha com ${minimo} decisões ou mais.` }),
+    alvo]);
+}
+
+const MOSTRAR_LEAKS = false;  // "Você × população" fica oculto até ter volume de mãos suas (cartaoLeaks e /api/leaks seguem prontos)
+
 async function consultarPainel(meu) {
   const corpo = JSON.stringify(filtrosPainel);
-  const [r, leaks] = await Promise.all([
+  const [r, leaks, g] = await Promise.all([
     fetch('/api/painel', { method: 'POST', body: corpo }).then(x => x.json()),
-    fetch('/api/leaks', { method: 'POST', body: corpo }).then(x => x.json())]);
+    MOSTRAR_LEAKS ? fetch('/api/leaks', { method: 'POST', body: corpo }).then(x => x.json()) : null,
+    fetch('/api/garimpo', { method: 'POST', body: corpo }).then(x => x.json())]);
   if (meu !== pedido) return;
   document.body.classList.remove('carregando');
   if (!Array.isArray(r)) { $('painel').replaceChildren(el('p', { className: 'nota', textContent: 'Erro: ' + (r.erro ?? '') })); return; }
@@ -1349,6 +1555,13 @@ async function consultarPainel(meu) {
   $('painel').replaceChildren(
     barraPainel(),
     ...(Array.isArray(leaks) ? [cartaoLeaks(leaks)].filter(Boolean) : []),
+    cartaoGarimpo(g, 'lucros', 'Onde está o lucro', 'as linhas que mais rendem, em BB por decisão a partir dela (o fold rende 0 e fica de fora)'),
+    cartaoGarimpo(g, 'foldar', 'Onde continuar rende menos', 'call e raise contra bet ou raise, do pior para o melhor: abaixo de 0, foldar teria sido melhor'),
+    cartaoGarimpo(g, 'lucros_tam', 'Onde está o lucro, por tamanho', 'as mesmas linhas com a bet e/ou o raise escolhidos (ex.: qual bet levou check-raise com mais lucro)'),
+    cartaoGarimpo(g, 'foldar_tam', 'Onde continuar rende menos, por tamanho', 'call e raise contra uma bet ou um raise de tamanho certo, do pior para o melhor'),
+    el('p', { className: 'nota', style: 'padding:0', textContent: `Lucro = o que o jogador ganhou a partir daquela decisão, em BB (o que já tinha posto não conta), média de toda a população; `
+      + `±  = margem de 95%. Verde = ganha mesmo no pior caso da margem; vermelho = abaixo de 0; cinza = a margem cruza o 0. Só linhas com ${g?.minimo ?? 30}+ decisões `
+      + 'e sem mãos com seguro/jackpot. É o resultado de quem fez a linha (com as mãos que tinham), não prova que a linha é boa com qualquer mão.' }),
     el('p', { className: 'nota', style: 'padding:0', textContent: 'Stats prontas do field (você incluído).' }),
     el('div', { className: 'painel-grade' }, Object.entries(secoes).map(([secao, stats]) => el('section', { className: 'card' }, [
       el('h2', { textContent: secao }),
@@ -1362,10 +1575,47 @@ async function consultarPainel(meu) {
       }))])]))));
 }
 
+// Limites: as mãos por SB/BB/STR (ante), por moeda. A BB sai da ante de cada mão (o bomb pot é 8 BB por jogador).
+const MOEDAS = { USD: ['$', 'Dólar'], CNY: ['¥', 'Yuan'], BB: ['', 'Lidas em BB (o print não mostra a moeda)'] };
+const dinheiro = (v, s) => s + (Number.isInteger(+v.toFixed(2)) ? String(+v.toFixed(2)) : v.toFixed(2));
+async function consultarLimites(meu) {
+  const r = await fetch('/api/limites', { method: 'POST', body: '{}' }).then(x => x.json());
+  if (meu !== pedido) return;
+  document.body.classList.remove('carregando');
+  if (r.erro) { $('limites').replaceChildren(el('p', { className: 'nota', textContent: 'Erro: ' + r.erro })); return; }
+  const total = Object.values(r.moedas).flat().reduce((s, c) => s + c.maos, 0) + r.problemas.length;
+  const cartao = ([moeda, lista]) => {
+    const [s, nome] = MOEDAS[moeda] ?? [moeda + ' ', moeda];
+    const soma = lista.reduce((t, c) => t + c.maos, 0);
+    return el('section', { className: 'card' }, [
+      el('h2', {}, [nome, el('small', { className: 'muted', textContent: ` ${soma.toLocaleString('pt-BR')} mãos · ${pct(soma, total)}% do banco` })]),
+      el('table', {}, [
+        el('thead', {}, [el('tr', {}, ['Limite (SB/BB/STR (ante))', 'Mãos', '% da moeda', 'Primeira', 'Última'].map(c => el('th', { textContent: c })))]),
+        el('tbody', {}, lista.map(c => el('tr', {}, [
+          el('th', {}, [el('b', { textContent: c.bb == null ? 'limite desconhecido'
+            : `${dinheiro(c.bb / 2, s)}/${dinheiro(c.bb, s)}/${dinheiro(2 * c.bb, s)} (${dinheiro(c.bb / 2, s)})`,
+            title: `no bomb pot cada jogador põe ${r.ante_bb} BB = ${dinheiro(r.ante_bb * c.bb, s)}` })]),
+          el('td', { className: 'num' }, [el('b', { textContent: c.maos.toLocaleString('pt-BR') })]),
+          el('td', { className: 'num', textContent: `${pct(c.maos, soma)}%` }),
+          el('td', { className: 'muted', textContent: c.de ?? '—' }),
+          el('td', { className: 'muted', textContent: c.ate ?? '—' })])))])]);
+  };
+  const ordem = ['USD', 'CNY', 'BB'];
+  $('limites').replaceChildren(
+    ...Object.entries(r.moedas).sort(([a], [b]) => ordem.indexOf(a) - ordem.indexOf(b)).map(cartao),
+    r.problemas.length ? el('section', { className: 'card' }, [
+      el('h2', {}, ['Mãos sem limite conferido', el('small', { className: 'muted', textContent: ` ${r.problemas.length}` })]),
+      el('ul', {}, r.problemas.map(p => el('li', { textContent: `${p.hand_id}: ${p.motivo}` })))]) : '',
+    el('p', { className: 'nota', style: 'padding:0', textContent: `Mão a mão: a BB é o que cada jogador pôs no bomb pot dividido por ${r.ante_bb} (o bomb pot é ${r.ante_bb} BB por jogador); `
+      + `SB = metade, STR = o dobro, ante (a da mesa, fora do bomb pot) = o tamanho do SB. O valor do bomb pot em dinheiro sai do .txt da mão (mão com seguro/jackpot não tem .txt: sai do print) e só conta se as antes forem `
+      + `todas iguais e o stack de cada um em dinheiro ÷ o stack em BB der a mesma BB. `
+      + `Total: ${total.toLocaleString('pt-BR')} mãos.` }));
+}
+
 function trocarVista(v) {
   vista = v;
   gravarLocal('bp.vista2', v);
-  for (const aba of ['estudo', 'painel', 'mda', 'jogadores', 'conferir']) {
+  for (const aba of ['estudo', 'painel', 'mda', 'jogadores', 'limites', 'conferir']) {
     $(aba).hidden = v !== aba;
     $('aba-' + aba).setAttribute('aria-selected', String(v === aba));
   }
@@ -1409,6 +1659,7 @@ $('aba-estudo').onclick = () => trocarVista('estudo');
 $('aba-painel').onclick = () => trocarVista('painel');
 $('aba-mda').onclick = () => trocarVista('mda');
 $('aba-jogadores').onclick = () => trocarVista('jogadores');
+$('aba-limites').onclick = () => trocarVista('limites');
 $('aba-conferir').onclick = () => trocarVista('conferir');
 
 // ------------------------------------------------------------------------- início

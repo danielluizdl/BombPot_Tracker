@@ -232,6 +232,25 @@ def test_tamanho_da_linha_nas_ruas_anteriores():
     assert w.count("CASE") == 2 and p == ["0,06–0,15", "0,46–0,66"]
 
 
+def test_raise_em_vezes_a_aposta():
+    """Bet 10 em 100, raise para 30 (3x; 20 / 120 do pote), re-raise para 90 (3x o raise); bet nao tem x."""
+    jog = {p: {"stack": 500, "net": 0, "cartas": None, "hero": 0, "ordem": i} for i, p in enumerate(("SB", "BB", "BTN"), 1)}
+    acoes = [("flop", "SB", "Bet", 10.0, 0, 100.0), ("flop", "BB", "Raise", 30.0, 0, 110.0),
+             ("flop", "BTN", "Fold", None, 0, 140.0), ("flop", "SB", "Raise", 90.0, 0, 140.0), ("flop", "BB", "Call", 60.0, 0, 220.0)]
+    r = decisoes.linhas_da_mao("x", 3, 30.0, "", acoes, jog, False)
+    assert [(x[C["raise_x"]], x[C["raise_x_enfrentado"]]) for x in r] == [(None, None), (3.0, None), (None, 3.0), (3.0, 3.0), (None, 3.0)]
+    assert r[1][C["tamanho"]] == round(20 / 120, 3)  # o mesmo raise na outra medida
+    # a bet/raise dele antes nesta rua: o SB volta com a bet de 0,10; o BB paga o re-raise depois do raise dele
+    assert [x[C["tam_atual"]] for x in r] == [None, None, None, 0.1, round(20 / 120, 3)]
+    # no turn, cada um leva o ultimo raise dele no flop: o que aumentou e o x (o % do raise e o tam_flop)
+    turno = decisoes.linhas_da_mao("x", 3, 30.0, "", acoes + [("turn", "SB", "Check", None, 0, 280.0),
+                                                              ("turn", "BB", "Check", None, 0, 280.0)], jog, False)[5:]
+    assert [(x[C["enf_raise_flop"]], x[C["x_flop"]], x[C["tam_flop"]]) for x in turno] == [
+        (round(20 / 120, 3), 3.0, round(60 / 160, 3)),  # SB: re-raise sobre o raise do BB (60 / (140 + 20))
+        (0.1, 3.0, round(20 / 120, 3))]                  # BB: raise sobre a bet de 0,10
+    assert turno[0][C["enf_raise_turn"]] is None and turno[0][C["x_turn"]] is None
+
+
 def test_faixa_livre_de_tamanho(con):
     assert servidor.where({"tamanho": {"min": 0.7, "max": 1.1}}) == (" WHERE tamanho >= ? AND tamanho <= ?", [0.7, 1.1])
     assert servidor.where({"tam_flop": {"min": "0.75", "max": ""}}) == (" WHERE tam_flop >= ?", [0.75])  # sem teto
@@ -297,9 +316,10 @@ def test_mda_flop_do_gabarito(con):
     assert (shove["n"], shove["1 call"]) == (1, 1)
     # checaram e enfrentam: SB, BB, UTG foldam e UTG+1 da raise contra 0,336; MP e HJ foldam contra o raise de 0,5
     enf = flop[("X", "enfrenta")]["enfrentado"]
-    assert enf == {"0,21–0,40": {"Fold": 3, "Raise": 1, "precisa": pytest.approx(4 * 0.336 / 1.336)},
+    # ev = o blefe do agressor contra eles: +1 por fold, -o risco por quem nao foldou (3 - 0,336; 2 folds = 2)
+    assert enf == {"0,21–0,40": {"Fold": 3, "Raise": 1, "precisa": pytest.approx(4 * 0.336 / 1.336), "ev": pytest.approx(3 - 0.336)},
                    # o check-raise do UTG+1 para 75 num pote de 85,5 arrisca 75 / 85,5 = 0,877 (o tamanho 0,5 so agrupa)
-                   "0,41–0,60": {"Fold": 2, "precisa": pytest.approx(2 * 0.877 / 1.877)}}
+                   "0,41–0,60": {"Fold": 2, "precisa": pytest.approx(2 * 0.877 / 1.877), "ev": 2.0}}
     # so o BTN: as acoes dele no flop
     btn = servidor.mda(con, {"filtros": {"pos": ["BTN"]}})["flop"]
     assert [(n["atual"], n["situ"], n["acoes"]) for n in btn] == [("", "enfrenta", {"Fold": 1})]

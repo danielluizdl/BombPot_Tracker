@@ -76,6 +76,13 @@ CREATE TABLE decisoes (
   risco REAL,                   -- Bet/Raise: o que ele poe agora / pote antes da acao (na bet = tamanho; no raise inclui
                                 -- o call embutido): e o que um blefe arrisca para ganhar o pote; precisa = risco / (1 + risco)
   risco_enfrentado REAL,        -- o risco da ultima bet/raise que ele enfrenta (para o fold que um blefe contra ele precisa)
+  raise_x REAL,                 -- Raise: total dele na rua / a aposta que estava na mesa (3 = aumentou para 3x), como ruas.raise_x
+  raise_x_enfrentado REAL,      -- o raise_x do ultimo raise que ele enfrenta (NULL se a ultima agressao foi bet)
+  tam_atual REAL,               -- a ultima bet/raise DELE nesta rua antes desta decisao (fracao do pote): no BC, a bet que levou raise
+  enf_raise_flop REAL,          -- se ele deu raise no flop (o ultimo): a bet/raise que ele aumentou (fracao do pote); turn/river
+  x_flop REAL,                  -- e esse raise em vezes a aposta que estava na mesa (o tamanho em % e o tam_flop)
+  enf_raise_turn REAL,          -- idem no turn, em decisoes do river
+  x_turn REAL,
   PRIMARY KEY (hand_id, ordem)
 );
 CREATE INDEX decisoes_rua_sit ON decisoes (rua, situacao);
@@ -204,8 +211,10 @@ def linhas_da_mao(hid: str, n: int, ante: float, board: str, acoes: list, jog: d
     tamanhos: dict[str, dict[str, float]] = {r: {} for r in RUAS}  # rua -> jogador -> tamanho da agressao dele
     pagou: dict[str, dict[str, float]] = {r: {} for r in RUAS}  # rua -> jogador -> tamanho da bet que ele pagou
     tam_antes: list[tuple] = []  # por linha: (tam_flop, tam_turn, enf_flop, enf_turn) do jogador ate a rua da decisao
+    aumentou: dict[str, dict[str, tuple]] = {r: {} for r in RUAS}  # rua -> jogador -> (a agressao que aumentou, raise em x)
+    raise_antes: list[tuple] = []  # por linha: (enf_raise_flop, x_flop, enf_raise_turn, x_turn)
     atual_antes: list[str] = []  # por linha: as letras dele nesta rua antes da decisao
-    riscos: list[tuple] = []  # por linha: (risco, risco_enfrentado)
+    riscos: list[tuple] = []  # por linha: (risco, risco_enfrentado, raise_x, raise_x_enfrentado, tam_atual)
     resposta_extra: dict[int, tuple] = {}  # linha de bet/raise -> (n_calls, prox_acao)
     tags = ["|".join(tags_rua(todas, 1)), "|".join(tags_rua(todas, 1) + tags_rua(todas, 2))]
     agressor_anterior = None
@@ -223,6 +232,7 @@ def linhas_da_mao(hid: str, n: int, ante: float, board: str, acoes: list, jog: d
         maior = 0.0
         ultima_agressao = None  # fracao do pote da ultima bet/raise
         ultimo_risco = None     # e o risco dela (o que o agressor pos / pote antes dele)
+        ultimo_x = None         # e, se foi raise, quantas vezes a aposta anterior
         raises = 0
         agressor = None
         checou: set[str] = set()
@@ -255,7 +265,9 @@ def linhas_da_mao(hid: str, n: int, ante: float, board: str, acoes: list, jog: d
                 tamanho = round(((valor or 0) - maior) / (pote + pagar), 3)
             risco = tamanho if verbo == "Bet" else \
                 round(((valor or 0) - investido[p]) / pote, 3) if verbo == "Raise" and pote else None
-            riscos.append((risco, ultimo_risco if situacao != "livre" else None))
+            vezes_x = round((valor or 0) / maior, 2) if verbo == "Raise" and maior else None
+            riscos.append((risco, ultimo_risco if situacao != "livre" else None,
+                           vezes_x, ultimo_x if situacao != "livre" else None, tamanhos[rua].get(p)))
             da_rua.append((len(saida), verbo, p))
             atual_antes.append(letras[rua].get(p, ""))
             gasto_antes.append(investido_mao[p] + investido[p])
@@ -282,17 +294,23 @@ def linhas_da_mao(hid: str, n: int, ante: float, board: str, acoes: list, jog: d
                               tamanhos["turn"].get(p) if i_rua >= 2 else None,
                               pagou["flop"].get(p) if i_rua >= 1 else None,
                               pagou["turn"].get(p) if i_rua >= 2 else None))
+            raise_antes.append((*(aumentou["flop"].get(p, (None, None)) if i_rua >= 1 else (None, None)),
+                                *(aumentou["turn"].get(p, (None, None)) if i_rua >= 2 else (None, None))))
             if verbo in ("Bet", "Raise") and tamanho is not None:
                 tamanhos[rua][p] = tamanho
+            if verbo == "Raise":  # ultima_agressao ainda e a que ele aumentou (o estado muda logo abaixo)
+                aumentou[rua][p] = (ultima_agressao, vezes_x)
             if verbo == "Call" and ultima_agressao is not None:
                 pagou[rua][p] = ultima_agressao
             # estado depois da acao
             if verbo == "Bet":
                 investido[p] = valor or 0
                 maior, ultima_agressao, ultimo_risco, agressor = investido[p], tamanho, risco, p
+                ultimo_x = None
             elif verbo == "Raise":
                 investido[p] = valor or 0
                 maior, ultima_agressao, ultimo_risco, agressor = investido[p], tamanho, risco, p
+                ultimo_x = vezes_x
                 raises += 1
             elif verbo == "Call":
                 # no call normal o valor e o complemento; no call all-in (e no all-in por menos, o "Raise" do WPT)
@@ -328,6 +346,7 @@ def linhas_da_mao(hid: str, n: int, ante: float, board: str, acoes: list, jog: d
         linha.append(atual_antes[i])
         linha.extend(resposta_extra.get(i, (None, None)))
         linha.extend(riscos[i])
+        linha.extend(raise_antes[i])
     return [tuple(linha) for linha in saida]
 
 
