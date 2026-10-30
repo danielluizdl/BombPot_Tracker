@@ -342,11 +342,18 @@ def test_ruas_da_mao_conta_a_historia_street_por_street():
              ("flop", "SB", "Raise", 12.0, 0, 20.0), ("flop", "BTN", "Call", 8.0, 0, 32.0),
              ("turn", "SB", "Bet", 10.0, 0, 40.0), ("turn", "BTN", "Fold", None, 0, 50.0)]
     flop, turn = [dict(zip(["hand_id", "rua", "n_jogadores", "n_vivos", "data", "acao", "pos1", "tam1", "allin1",
-                            "mesmo_agressor", "aumento", "pos_raise", "raise_x", "n_raises", "fim", "raise_risco", "n_calls", "reraise_x", "reraise_risco"], r))
+                            "mesmo_agressor", "aumento", "pos_raise", "raise_x", "n_raises", "fim", "raise_risco", "n_calls", "reraise_x", "reraise_risco", "raise_cr", "mesma_bet"], r))
                   for r in decisoes.ruas_da_mao("x", 2, acoes, jog)]
     assert (flop["acao"], flop["pos1"], flop["tam1"], flop["aumento"], flop["pos_raise"], flop["raise_x"], flop["fim"]) == \
         (1, "BTN", 0.25, 1, "SB", 3.0, "pago")
     assert flop["mesmo_agressor"] is None  # no flop nao ha street anterior
+    # SB checou e aumentou = check-raise; no turn a 1a bet e do SB, nao do BTN que fez a 1a bet do flop
+    assert (flop["raise_cr"], flop["mesma_bet"], turn["raise_cr"], turn["mesma_bet"]) == (1, None, None, 0)
+    # BTN aposta e o SB, sem ter dado check, aumenta: raise comum; no turn o BTN aposta de novo
+    sem_cr = decisoes.ruas_da_mao("x", 2, [("flop", "BTN", "Bet", 4.0, 0, 16.0), ("flop", "SB", "Raise", 12.0, 0, 20.0),
+                                           ("flop", "BTN", "Call", 8.0, 0, 32.0), ("turn", "BTN", "Bet", 10.0, 0, 40.0),
+                                           ("turn", "SB", "Fold", None, 0, 50.0)], jog)
+    assert (sem_cr[0][19], sem_cr[1][20]) == (0, 1)
     # raise para 12 sobre a bet de 4 (pote 20 antes dele): o blefe poe 12 para ganhar 20 -> risco 0,6, precisa 0,6/1,6
     assert flop["raise_risco"] == 0.6 and flop["n_calls"] == 1 and turn["n_calls"] == 0
     assert (turn["pos1"], turn["mesmo_agressor"], turn["aumento"], turn["fim"]) == ("SB", 1, 0, "levou")

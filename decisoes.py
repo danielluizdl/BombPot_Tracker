@@ -104,10 +104,12 @@ CREATE TABLE ruas (             -- a historia da mao, uma linha por street jogad
   n_calls INTEGER,              -- quantos pagaram a ultima bet/raise da street (0 quando todos foldaram)
   reraise_x REAL,               -- 2o raise (total na street) / 1o raise (total): 3 = re-raise para 3x o raise
   reraise_risco REAL,           -- 2o raise: o que ele poe agora / pote antes dele
+  raise_cr INTEGER,             -- 1o raise: 1 = check-raise (quem aumentou deu check antes nesta street); 0 = nao
+  mesma_bet INTEGER,            -- 1a bet de quem fez a 1a bet da street anterior (NULL se nao houve bet aqui ou la)
   PRIMARY KEY (hand_id, rua)
 );
 """
-COLUNAS_RUAS = 19
+COLUNAS_RUAS = 21
 
 
 def carta(s: str):
@@ -354,14 +356,15 @@ def ruas_da_mao(hid: str, n: int, acoes: list, jog: dict) -> list[tuple]:
     """Uma linha por street jogada: a 1a bet (quem, tamanho), o raise que veio depois (em vezes a 1a bet) e como a
     street terminou. Mesmos quirks do WPT que `linhas_da_mao`: "Raise" sem aposta = Bet; "Call 0" sem aposta = check;
     "Raise" all-in por menos que a bet = call."""
-    vivos, data, saida, agressor_antes = set(jog), data_do_id(hid), [], None
+    vivos, data, saida, agressor_antes, bet_antes = set(jog), data_do_id(hid), [], None, None
     for rua in RUAS:
         acts = [a for a in acoes if a[0] == rua and a[1] in jog and a[2] in ACOES]
         if not acts:
             break
         n_vivos, maior, pos1, tam1, allin1, bet1 = len(vivos), 0.0, None, None, None, None
         n_raises, pos_raise, raise_x, raise_risco, agressor, calls = 0, None, None, None, None, 0
-        raise1, reraise_x, reraise_risco = None, None, None
+        raise1, reraise_x, reraise_risco, raise_cr = None, None, None, None
+        checou: set[str] = set()
         investido: dict[str, float] = defaultdict(float)
         for _, p, verbo, valor, allin, pote in acts:
             if verbo == "Raise" and maior == 0:
@@ -379,6 +382,7 @@ def ruas_da_mao(hid: str, n: int, acoes: list, jog: dict) -> list[tuple]:
                     pos_raise, raise_x = p, round((valor or 0) / bet1, 2) if bet1 else None
                     raise_risco = round(((valor or 0) - investido[p]) / pote, 3) if pote else None
                     raise1 = valor or 0
+                    raise_cr = int(p in checou)
                 elif n_raises == 2:
                     reraise_x = round((valor or 0) / raise1, 2) if raise1 else None
                     reraise_risco = round(((valor or 0) - investido[p]) / pote, 3) if pote else None
@@ -388,14 +392,17 @@ def ruas_da_mao(hid: str, n: int, acoes: list, jog: dict) -> list[tuple]:
             elif verbo == "Call":
                 investido[p] = maior
                 calls += 1
+            elif verbo == "Check":
+                checou.add(p)
             elif verbo == "Fold":
                 vivos.discard(p)
         fim = None if pos1 is None else "levou" if len(vivos) == 1 else "pago"
         mesmo = None if pos1 is None or agressor_antes is None else int(pos1 == agressor_antes)
+        mesma_bet = None if pos1 is None or bet_antes is None else int(pos1 == bet_antes)
         saida.append((hid, rua, n, n_vivos, data, int(pos1 is not None), pos1, tam1, allin1, mesmo,
                       None if pos1 is None else int(n_raises > 0), pos_raise, raise_x, n_raises if pos1 else None, fim,
-                      raise_risco, calls if pos1 else None, reraise_x, reraise_risco))
-        agressor_antes = agressor
+                      raise_risco, calls if pos1 else None, reraise_x, reraise_risco, raise_cr, mesma_bet))
+        agressor_antes, bet_antes = agressor, pos1
         if len(vivos) < 2:
             break
     return saida

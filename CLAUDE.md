@@ -29,7 +29,8 @@ decisoes.py    tabela derivada `decisoes`: uma linha por decisao pos-flop, com c
                enf_raise_* (a bet que aumentou) e x_* (o raise em vezes a aposta)
                + tabela `ruas` (`ruas_da_mao`): por mao e street, a 1a bet (quem, tamanho), o 1o raise em vezes a bet, o
                re-raise em vezes o raise, quantos pagaram,
-               se foi do agressor anterior e como terminou -- o filtro do Estudo
+               se foi do agressor anterior ou de quem fez a 1a bet anterior (mesma_bet), se o 1o raise foi check-raise
+               (raise_cr) e como terminou -- o filtro do Estudo
 forca.py       categorias de forca do H2N + draws + weak (puro, test_forca.py)
 checa_txt.py   o .txt (PokerStars) relido como um importador leria: linhas pelas regras do formato, pote, devolucao,
                all-in sem sobra e quem recolhe pelas cartas; test_banco_real exige todo hh/maos/*.txt limpo

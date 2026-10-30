@@ -243,10 +243,10 @@ CASE_X2 = "CASE WHEN {col} IS NULL THEN NULL " + " ".join(f"WHEN {{col}} <= {t} 
 ORDEM_RUA = {"flop": 0, "turn": 1, "river": 2}
 PERGUNTAS = {  # pergunta -> (expressao sobre r., tipo)
     "acao": ("CASE WHEN r.acao = 1 THEN 'sim' ELSE 'check' END", "lista"),
-    "pos": ("r.pos1", "lista"), "mesmo": ("r.mesmo_agressor", "lista"),
+    "pos": ("r.pos1", "lista"), "mesmo": ("r.mesmo_agressor", "lista"), "mesma_bet": ("r.mesma_bet", "lista"),
     # as faixas da MDA (as do H2N): o mesmo "B50" nas duas abas
     "tam": (CASE_H2N.format(col="r.tam1"), "faixas"), "aumento": ("r.aumento", "lista"),
-    "raise_x": (CASE_X.format(col="r.raise_x"), "faixas"),
+    "raise_x": (CASE_X.format(col="r.raise_x"), "faixas"), "raise_cr": ("r.raise_cr", "lista"),
     "reraise": ("CASE WHEN r.n_raises >= 1 THEN r.n_raises >= 2 END", "lista"),  # so entre as que levaram raise
     "reraise_x": (CASE_X2.format(col="r.reraise_x"), "faixas"),
     # como a street terminou: todos foldaram, 1 call ou 2+ calls (a ultima bet/raise). 0 call com a mao seguindo = all-in que
@@ -277,7 +277,7 @@ def _cond_rua(passo: dict, sem: str | tuple | None = None) -> tuple[list[str], l
                 if v.get(lado) not in (None, ""):
                     partes.append(f"{COL_FAIXA_LIVRE[q]} {op} ?")
                     params.append(float(v[lado]))
-    if any(passo.get(q) not in (None, [], {}) for q in ("pos", "mesmo", "tam", "aumento", "raise_x", "reraise", "reraise_x", "fim")) \
+    if any(passo.get(q) not in (None, [], {}) for q in ("pos", "mesmo", "mesma_bet", "tam", "aumento", "raise_x", "raise_cr", "reraise", "reraise_x", "fim")) \
             and passo.get("acao") != "check":
         partes.append("r.acao = 1")  # perguntar quem apostou ja diz que houve bet
     return partes, params
@@ -339,7 +339,7 @@ def linha(con: sqlite3.Connection, corpo: dict) -> dict:
         for q, (expr, _) in PERGUNTAS.items():
             # "teve action?" e "aumentaram?" contam sem as perguntas que dependem deles (marcar check limpa as outras;
             # marcar "nao aumentaram" limpa o tamanho do raise): sem isso o botao para voltar ficava com 0 e desligado
-            sem = tuple(PERGUNTAS) if q == "acao" else ("aumento", "raise_x", "reraise", "reraise_x") if q == "aumento" \
+            sem = tuple(PERGUNTAS) if q == "acao" else ("aumento", "raise_x", "raise_cr", "reraise", "reraise_x") if q == "aumento" \
                 else ("reraise", "reraise_x") if q == "reraise" else q
             s, ps = maos_da_linha(lin, (rua, sem))
             contagens[q] = {str(k): n for k, n in con.execute(
@@ -349,7 +349,7 @@ def linha(con: sqlite3.Connection, corpo: dict) -> dict:
         # mostra todos os valores dela (por tamanho: todos os tamanhos; por posicao: todas as posicoes) e as outras
         # respostas valem.
         ate = {**lin, "ruas": {r: q for r, q in (lin.get("ruas") or {}).items() if ORDEM_RUA.get(r, 9) <= ORDEM_RUA[rua]}}
-        desfecho = ("aumento", "raise_x", "reraise", "reraise_x", "fim")
+        desfecho = ("aumento", "raise_x", "raise_cr", "reraise", "reraise_x", "fim")
         tam, pos = PERGUNTAS["tam"][0], "r.pos1"
         resposta = _resposta(con, rua, [tam], maos_da_linha(ate, (rua, ("tam",) + desfecho)), RESP_BET)
         resposta_pos = _resposta(con, rua, [pos], maos_da_linha(ate, (rua, ("pos",) + desfecho)), RESP_BET)
@@ -714,7 +714,7 @@ def limites(con: sqlite3.Connection, _corpo: dict) -> dict:
 
 GARIMPO_MINIMO = 30  # decisoes com lucro: abaixo disso a media de lucro e so barulho
 GARIMPO_TOPO = 20
-GARIMPO_DETALHE = 10  # no detalhe de uma linha (bet x raise) aparecem as combinacoes a partir daqui, as < 30 apagadas
+GARIMPO_DETALHE = 3  # no detalhe de uma linha (bet x raise) aparecem as combinacoes a partir daqui, as < 30 apagadas
 # As duas medidas do garimpo, por decisao. A bet: a dele que levou raise (BC/BF/BR), a dele (Bet) ou a que ele enfrenta
 # (Call/Fold/Raise contra bet); quem entra frio contra um raise nao tem bet (NULL). O raise, em vezes a aposta: o dele
 # (Raise) ou o que ele enfrenta.

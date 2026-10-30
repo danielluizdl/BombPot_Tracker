@@ -72,6 +72,8 @@ const AJUDA = {
   acao: 'Nesta street alguém apostou, ou todos deram check?',
   pos: 'Posição de quem fez a 1ª bet nesta street (opcional: sem marcar nenhuma, vale qualquer posição; dá para marcar várias).',
   mesmo: 'A 1ª bet desta street foi de quem fez a última bet/raise da street anterior (c-bet, barrel) ou de outro jogador?',
+  mesma_bet: 'A 1ª bet desta street foi de quem fez a 1ª bet da street anterior? Sim e levou raise lá = o jogador apostou, levou raise, seguiu e apostou de novo.',
+  raise_cr: 'Quem deu o 1º raise tinha dado check antes nesta street (check-raise) ou ainda não tinha agido?',
   tam: 'Tamanho da 1ª bet, em fração do pote, nas mesmas faixas da MDA (as do H2N): B50 = 0,41–0,60 do pote. Marque um ou mais, ou use a faixa livre.',
   aumento: 'Depois da 1ª bet, alguém deu raise nesta street? Não = só houve call ou fold.',
   raise_x: 'Tamanho do 1º raise em vezes a 1ª bet: bet de 10 e raise para 30 = 3x.',
@@ -93,7 +95,7 @@ function limparLinha() {
     if (i === i0) delete p.acao;  // a 1ª street com action já teve action
     if (p.acao === 'check') for (const k of Object.keys(p)) if (k !== 'acao') delete p[k];
     // sem "levou raise" marcado, as perguntas do raise somem: nada pode ficar filtrando escondido
-    if (p.aumento?.[0] !== 1) { delete p.raise_x; delete p.reraise; delete p.reraise_x; }
+    if (p.aumento?.[0] !== 1) { delete p.raise_x; delete p.raise_cr; delete p.reraise; delete p.reraise_x; }
     if (p.reraise?.[0] !== 1) delete p.reraise_x;
     if (Array.isArray(p.tam)) p.tam = p.tam.filter(f => opcoes.faixas_h2n.includes(f));
     for (const k of Object.keys(p)) if (p[k] === undefined || (Array.isArray(p[k]) && !p[k].length)) delete p[k];
@@ -200,6 +202,10 @@ function cartaoRua(rua) {
       blocos.push(pergunta('', 'A 1ª bet foi do agressor da street anterior?', AJUDA.mesmo,
         lista('mesmo', [1, 0], true, v => (v ? 'Sim, o mesmo jogador' : 'Não, outro jogador'))));
     }
+    if (rua !== 'flop' && Object.keys(c.mesma_bet).length) {
+      blocos.push(pergunta('', 'A 1ª bet foi de quem fez a 1ª bet da street anterior?', AJUDA.mesma_bet,
+        lista('mesma_bet', [1, 0], true, v => (v ? 'Sim, o mesmo jogador' : 'Não, outro jogador'))));
+    }
     blocos.push(pergunta('3', 'Tamanho da 1ª bet', AJUDA.tam, lista('tam', opcoes.faixas_h2n.filter(f => c.tam[f] || marcado('tam', f)), false,
       f => [`${cod(f)} `, el('span', { className: 'intervalo', textContent: f })]),
       faixaLivre(p.tam, 3, '× pote', v => mudarLinha(() => { passoDe(rua).tam = v; }))));
@@ -207,6 +213,8 @@ function cartaoRua(rua) {
     blocos.push(pergunta('4', 'Alguém aumentou depois da 1ª bet?', AJUDA.aumento,
       lista('aumento', [1, 0], true, v => (v ? 'Sim, levou raise' : 'Não, só call ou fold'))));
     if (p.aumento?.[0] === 1) {
+      blocos.push(pergunta('', 'O 1º raise foi check-raise?', AJUDA.raise_cr,
+        lista('raise_cr', [1, 0], true, v => (v ? 'Sim, check-raise' : 'Não, raise sem check antes'))));
       blocos.push(pergunta('', 'Tamanho do raise (vezes a 1ª bet)', AJUDA.raise_x,
         lista('raise_x', linhaDados.faixas_x.filter(f => c.raise_x[f] || marcado('raise_x', f)), false),
         faixaLivre(p.raise_x, 20, '× a 1ª bet', v => mudarLinha(() => { passoDe(rua).raise_x = v; }))));
@@ -332,9 +340,11 @@ function fraseLinha() {
     if (p.acao === 'check') { partes.push(`no ${rua}, todos deram check`); continue; }
     const t = [p.pos?.length ? `${ou(p.pos)} fez a 1ª bet` : 'alguém fez a 1ª bet'];
     if (p.mesmo?.length) t.push(p.mesmo[0] ? '(o agressor da street anterior)' : '(outro que não o agressor anterior)');
+    if (p.mesma_bet?.length) t.push(p.mesma_bet[0] ? '(quem fez a 1ª bet da street anterior)' : '(outro que não o da 1ª bet anterior)');
     if (Array.isArray(p.tam) && p.tam.length) t.push(`de ${ou(p.tam.map(f => `${cod(f)} (${f})`))}`); else if (p.tam) t.push(`de ${faixaTxt(p.tam, '× pote')}`);
     if (p.aumento?.length) {
       t.push(p.aumento[0] ? 'e levou raise' : 'sem raise');
+      if (p.raise_cr?.length) t.push(p.raise_cr[0] ? '(check-raise)' : '(sem check antes)');
       if (p.raise_x) t.push(Array.isArray(p.raise_x) ? `de ${ou(p.raise_x)}` : `de ${faixaTxt(p.raise_x, '× a bet')}`);
       if (p.reraise?.length) t.push(p.reraise[0] ? 'e re-raise' : 'sem re-raise');
       if (p.reraise_x) t.push(Array.isArray(p.reraise_x) ? `de ${ou(p.reraise_x)}` : `de ${faixaTxt(p.reraise_x, '× o raise')}`);
