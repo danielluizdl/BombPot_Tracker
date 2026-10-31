@@ -17,7 +17,8 @@ tracker.py     PNG -> hands/acoes/jogadores (SQLite) + .txt; processar / vigiar 
                liberadas.deduzidas (`deduzindo`): linha que o print cortou e o pote total prova (desistencia de quem
                ficou fora, saldo de quem so pos o ante; vencedor = pote - o que pos - rake 1 BB), posta no parser
                antes do build_steps do Replayer; vira nota " a mao para " e sobrevive ao refazer.
-diario.bat     agendado (tarefa "BombPot conferencia diaria", 23:30): `tracker.py diario` esvazia Downloads\Hands BombPot (move o novo;
+diario.bat     SO COM O SINAL DO DONO (tarefa "BombPot conferencia diaria" desativada em 31/out: rodava ao ligar o PC e sobrecarregava):
+               `tracker.py diario` esvazia Downloads\Hands BombPot (move o novo;
                apaga o que ja esta guardado identico, por sha256), processa e checa -> diario/<data_hora>.json; depois `claude -p` segue
                CONFERIR_DIA.md (.txt x print com `tracker.py recortes`, divergencia -> fila_txt.json) -> diario/<data_hora>.md
 nicks.py       fiscalizacao dos nicks: grupos, grafia real, ensino do caderno do Replayer (ver abaixo)

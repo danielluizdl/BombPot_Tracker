@@ -1,5 +1,5 @@
 @echo off
-rem Rodada diaria (Agendador de Tarefas, "BombPot conferencia diaria"): processa os prints novos e o Claude
+rem Rodada sob o sinal do dono (a tarefa "BombPot conferencia diaria" esta desativada desde 31/out): processa os prints novos e o Claude
 rem confere cada .txt contra o print (CONFERIR_DIA.md). Relatorio em diario\<data>.md.
 cd /d "%~dp0"
 if not exist diario mkdir diario

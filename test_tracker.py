@@ -82,6 +82,17 @@ def test_processar_grava_move_e_nao_duplica(tmp_path):
     assert not any((tmp_path / "entrada").iterdir())
 
 
+def test_queda_entre_o_commit_e_o_mover_nao_apaga_o_unico_print(tmp_path):
+    """ID_1335902948451553280 (31/out): a rodada morreu com a mao no banco e o print em entrada/; a seguinte apagou o print."""
+    con = _uma_mao(tmp_path)
+    shutil.move(tmp_path / "processadas" / "a.png", tmp_path / "entrada" / "a.png")
+    (tmp_path / "hh" / "maos" / "1311804268404871168.txt").unlink()
+    assert tracker.processar(tmp_path / "entrada" / "a.png", con, tmp_path) == "ok"
+    assert (tmp_path / "processadas" / "a.png").is_file() and not any((tmp_path / "entrada").iterdir())
+    assert (tmp_path / "hh" / "maos" / "1311804268404871168.txt").is_file()
+    assert con.execute("SELECT count(*) FROM hands").fetchone() == (1,)
+
+
 def test_diario_esvazia_a_origem_e_so_apaga_o_que_ja_esta_guardado(tmp_path):
     con = tracker.abrir(tmp_path / "t.db")
     origem = tmp_path / "Downloads"

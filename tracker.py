@@ -375,7 +375,13 @@ def registrar(png: Path, hand, resultado, con: sqlite3.Connection, raiz: Path = 
         mover(png, destino)
         return resultado
     mao, acoes, jogadores = resultado
-    if con.execute("SELECT 1 FROM hands WHERE id = ?", (mao[0],)).fetchone():
+    ja = con.execute("SELECT png FROM hands WHERE id = ?", (mao[0],)).fetchone()
+    if ja:
+        guardado = raiz / "processadas" / ja[0]
+        if not guardado.is_file():  # queda entre o commit e o mover: este e o unico print da mao, termina o registro
+            lotes.gravar(hand, raiz=raiz / "hh")
+            mover(png, guardado)
+            return "ok"
         # o mesmo print salvo de novo: apagado (o dono, 28/out); processadas/ tem o print da mao, um por mao
         png.unlink()
         return "repetida"
@@ -385,7 +391,7 @@ def registrar(png: Path, hand, resultado, con: sqlite3.Connection, raiz: Path = 
         gravar_linhas(con, (mao[0], destino.name, *mao[2:]), acoes, jogadores)
         con.execute("DELETE FROM recusas WHERE png = ?", (png.name,))
     lotes.gravar(hand, raiz=raiz / "hh")  # subproduto para o H2N; nunca levanta
-    # so depois do commit: uma queda aqui deixa o PNG em entrada/ e a releitura cai no dedupe
+    # so depois do commit: uma queda aqui deixa o PNG em entrada/ e a releitura termina o registro (acima)
     mover(png, destino)
     return "ok"
 

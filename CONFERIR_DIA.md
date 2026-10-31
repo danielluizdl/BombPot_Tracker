@@ -1,4 +1,4 @@
-# Conferência diária (roda sozinha, agendada; `diario.bat`)
+# Conferência diária (`diario.bat`, só com o sinal do dono)
 
 Você é o Claude rodando sem ninguém olhando. O dono não vai responder nada nesta sessão: decida pelas regras do
 `CLAUDE.md` e deixe para ele, por escrito, só o que for dúvida de verdade. **Não** faça commit, push, `refazer`,
