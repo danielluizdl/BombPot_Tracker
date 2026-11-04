@@ -796,11 +796,12 @@ def _sha(p: Path) -> str:
 
 
 def guardados(con: sqlite3.Connection, raiz: Path = RAIZ) -> set[str]:
-    """sha256 dos prints que o tracker guarda (processadas/ pelo banco; recusadas/ e entrada/ lidos), so os
-    que existem no disco: um print da origem com o mesmo conteudo ja tem copia identica aqui."""
+    """sha256 dos prints que o tracker guarda (processadas/ pelo banco; recusadas/, entrada/ e excluidas/ lidos),
+    so os que existem no disco: um print da origem com o mesmo conteudo ja tem copia identica aqui.
+    excluidas/: prints tirados da amostra de proposito (o refazer nao rele); reenviados, sao apagados, nao entram."""
     g = {s for s, png in con.execute("SELECT sha256, png FROM hands UNION SELECT sha256, png FROM oticas")
          if (raiz / "processadas" / png).is_file()}
-    return g | {_sha(p) for pasta in ("recusadas", "entrada") for p in (raiz / pasta).glob("*.png")}
+    return g | {_sha(p) for pasta in ("recusadas", "entrada", "excluidas") for p in (raiz / pasta).glob("*.png")}
 
 
 def diario(con: sqlite3.Connection, origem: Path = DOWNLOADS, raiz: Path = RAIZ) -> dict:

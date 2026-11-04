@@ -5,6 +5,7 @@ refazer_*.txt
 entrada/
 processadas/
 recusadas/
+excluidas/
 repetidas/
 hh/
 hh_novo/

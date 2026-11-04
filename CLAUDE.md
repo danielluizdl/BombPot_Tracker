@@ -68,6 +68,9 @@ PLANO_H2N.md   pesquisa H2N/HM3, debate e prioridades (todas as 7 fatias feitas)
 test_banco_real.py  refaz as contas do site direto da tabela acoes (independente) no banco real; pulado sem bombpot.db
 ```
 
+`excluidas/`: prints tirados da amostra de proposito (04/nov: as 38 maos do BP Sample.rar, hero Ramppage, salvas so
+com acao do jogador = vies de selecao; `LEIA.txt` la dentro). O refazer nao rele; reenviados, o diario apaga da origem.
+
 Dado humano (o refazer nao recria; vai para `conferencias_bombpot.json` em `BOMBPOT_COPIA`): tabelas
 `pareceres_txt`, `pareceres_recusas`, `conferencias` (o que a leitura dizia quando o dono conferiu: mao conferida que muda trava o aceitar) e `aliases`.
 
