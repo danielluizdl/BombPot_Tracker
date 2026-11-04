@@ -1037,20 +1037,22 @@ function desenharConferir() {
   const segModo = el('div', { className: 'seg', role: 'group', 'aria-label': 'Modo' }, [
     ['sorteio', 'Sorteio (mede a taxa)'], ['suspeita', `Suspeitas (${s.suspeitas.length})`],
     ['nicks', confModo === 'nicks' && r.restantes !== undefined ? `Nicks repetidos (${r.restantes})` : 'Nicks repetidos'],
-    ['txt', confModo === 'txt' && r.restantes !== undefined ? `Transcrição .txt (${r.restantes})` : 'Transcrição .txt']].map(([v, t]) => el('button', {
+    ['txt', confModo === 'txt' && r.restantes !== undefined ? `Transcrição .txt (${r.restantes})` : 'Transcrição .txt'],
+    ['recusadas', confModo === 'recusadas' && r.restantes !== undefined ? `Recusadas (${r.restantes})` : 'Recusadas']].map(([v, t]) => el('button', {
     type: 'button', textContent: t, ariaPressed: String(confModo === v), onclick: () => { confModo = v; consultar(); } })));
   const placar = el('span', { className: 'placar' }, s.conferidas
     ? [el('b', { textContent: `${s.conferidas}` }), ` sorteadas conferidas · `, el('b', { textContent: `${s.erros}` }), ` com erro · taxa de erro ≤ `,
       el('b', { textContent: pctTeto(s.teto) }), ' (95%)' + (s.conferidas_total > s.conferidas ? ` · mais ${s.conferidas_total - s.conferidas} da fila de suspeitas` : '')]
     : ['Nenhuma mão sorteada conferida ainda. 100 sem erro dizem "erro < 3%"; 300, "< 1%".']);
   const topo = el('section', { className: 'card conf-topo', style: 'padding:12px 16px' }, [segModo, placar]);
-  if ((confModo === 'nicks' || confModo === 'txt') && r.modo !== confModo) {  // o JS novo chegou, o Python não: o servidor precisa reiniciar
+  if (['nicks', 'txt', 'recusadas'].includes(confModo) && r.modo !== confModo) {  // o JS novo chegou, o Python não: o servidor precisa reiniciar
     $('conferir').replaceChildren(topo, el('section', { className: 'card' }, [el('p', { className: 'nota neutro', textContent:
       'O site está rodando uma versão antiga do servidor, que ainda não conhece este modo. Feche a janela do "Abrir site.bat" e abra de novo.' })]));
     return;
   }
   if (confModo === 'nicks') { $('conferir').replaceChildren(topo, ...conferirNick(r)); return; }
   if (confModo === 'txt') { $('conferir').replaceChildren(topo, ...conferirTxt(r)); return; }
+  if (confModo === 'recusadas') { $('conferir').replaceChildren(topo, ...conferirRecusada(r)); return; }
   if (!m) {
     $('conferir').replaceChildren(topo, el('section', { className: 'card' }, [el('p', { className: 'nota', textContent:
       confModo === 'suspeita' ? 'Nenhuma suspeita esperando conferência.' : 'Todas as mãos já foram conferidas.' })]));
@@ -1135,13 +1137,14 @@ function conferirTxt(r) {
     m.obs ? el('p', { className: 'nota', style: 'padding:0', textContent: `Seguro/jackpot: ${m.obs}` }) : null,
     el('div', {}, [el('b', { textContent: 'Board ' }), el('span', { className: 'carta' }, cartasEl(m.board))]),
     tabelaLeitura(m), ruasLeitura(m),
-    el('h4', { textContent: 'O que eu achei errado no .txt (antes de corrigir o Replayer)' }), lista(t.achados),
-    el('h4', { textContent: 'Depois da correção' }),
+    t.pergunta ? el('p', { className: 'nota neutro', style: 'padding:0', textContent: t.pergunta }) : null,
+    el('h4', { textContent: t.antes ? 'O que eu achei errado no .txt (antes de corrigir o Replayer)' : 'O que eu achei no .txt' }), lista(t.achados),
+    el('h4', { textContent: t.antes ? 'Depois da correção' : 'A checagem independente, hoje' }),
     limpo ? el('p', { className: 'nota bom', style: 'padding:0', textContent:
       'A checagem independente não acha mais nada: as linhas seguem as regras do PokerStars, o pote fecha e quem recolhe é quem leva pelas cartas.' })
       : lista(t.problemas_agora.map(p => `Ainda: ${p}`)),
     el('details', { className: 'explica', open: true }, [el('summary', { textContent: 'O .txt de agora (o que vai para o H2N)' }), pre(t.agora)]),
-    el('details', { className: 'explica' }, [el('summary', { textContent: 'O .txt de antes' }), pre(t.antes)]),
+    t.antes ? el('details', { className: 'explica' }, [el('summary', { textContent: 'O .txt de antes' }), pre(t.antes)]) : null,
     el('ul', { className: 'checklist' }, [
       el('li', { textContent: 'compare o .txt de agora com o print: cada ação, cada valor (o print em BB vira dinheiro no .txt) e quem recolhe;' }),
       el('li', { textContent: 'o seguro não entra no .txt: o segurado aparece com o resultado do poker, não com o da tela.' })]),
@@ -1153,6 +1156,44 @@ function conferirTxt(r) {
   return [el('div', { className: 'conf-grade' + (printLargo ? ' largo' : '') }, [
     el('div', { className: 'conf-lado' }, [barraPrint(m.png), el('section', { className: 'card conf-print' }, [
       el('img', { src: `/print/${encodeURIComponent(m.png)}`, alt: `Print da mão ${m.hand_id}` })])]),
+    corpo])];
+}
+
+// Recusadas: o print que o leitor não deixou entrar, o motivo dele e o meu diagnóstico; o dono diz se a recusa está
+// certa ou o que devia entrar (pareceres_recusas, pelo sha256 do print).
+async function parecerRecusa(ok) {
+  const rec = confDados?.recusa, obs = $('rec-obs')?.value.trim();
+  if (!rec) return;
+  if (!ok && !obs) { $('rec-obs').focus(); return; }
+  document.body.classList.add('carregando');
+  const meu = ++pedido;
+  const r = await (await fetch('/api/parecer_recusa', { method: 'POST', body: JSON.stringify({ png: rec.png, ok, obs }) })).json();
+  if (meu !== pedido) return;
+  document.body.classList.remove('carregando');
+  if (r.erro) { $('conferir').prepend(el('p', { className: 'nota ruim', textContent: 'Erro: ' + r.erro })); return; }
+  confDados = r;
+  desenharConferir();
+}
+
+function conferirRecusada(r) {
+  const rec = r.recusa;
+  if (!rec) {
+    return [el('section', { className: 'card' }, [el('p', { className: 'nota', textContent:
+      r.total ? `Os ${r.total} prints recusados já têm parecer.` : 'Nenhum print recusado.' })])];
+  }
+  const corpo = el('section', { className: 'card conf-mao' }, [
+    el('h3', {}, [rec.png, el('small', { className: 'muted', textContent: ` · ${r.total - r.restantes + 1} de ${r.total}` })]),
+    el('h4', { textContent: 'O que o leitor disse' }), el('p', { className: 'nota', style: 'padding:0', textContent: rec.motivo }),
+    el('h4', { textContent: 'O que eu vi no print' }),
+    el('p', { className: 'nota neutro', style: 'padding:0', textContent: rec.diagnostico ?? '(sem diagnóstico)' }),
+    el('div', { className: 'conf-acoes' }, [
+      el('button', { className: 'btn primario', type: 'button', textContent: 'A recusa está certa', onclick: () => parecerRecusa(true) }),
+      el('input', { id: 'rec-obs', placeholder: 'o que devia entrar (obrigatório em "devia entrar")', maxLength: 1000, 'aria-label': 'Parecer', style: 'flex:1 1 260px' }),
+      el('button', { className: 'btn erro', type: 'button', textContent: 'Devia entrar', onclick: () => parecerRecusa(false) })]),
+  ]);
+  return [el('div', { className: 'conf-grade' + (printLargo ? ' largo' : '') }, [
+    el('div', { className: 'conf-lado' }, [barraPrint(rec.png), el('section', { className: 'card conf-print' }, [
+      el('img', { src: `/print/${encodeURIComponent(rec.png)}`, alt: `Print recusado ${rec.png}` })])]),
     corpo])];
 }
 

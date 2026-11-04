@@ -38,6 +38,7 @@ def problemas(texto: str) -> list[str]:
     mostra: dict[str, str] = {}
     desistiu: set[str] = set()
     nivel, rua_put = 0.0, defaultdict(float)
+    sobras: list[tuple[str, float]] = []  # all-in com fichas no stack: decidido depois de ler o rake
     total = rake = None
     board: list[str] = []
     for linha in texto.splitlines():
@@ -71,7 +72,8 @@ def problemas(texto: str) -> list[str]:
             a, b = _num(m[2]), _num(m[3])
             if nivel <= TOL:
                 erros.append(f"'{linha.strip()}': ninguem tinha apostado na rua (o certo e bets)")
-            elif abs((b - a) - nivel) > TOL or b <= nivel + TOL:
+            # o all-in pode aumentar 1 centavo (ID_1334022096647593984: "raises $0.01 to $4.32"), menos que o TOL
+            elif abs((b - a) - nivel) > TOL or b - nivel < 0.005:
                 erros.append(f"'{linha.strip()}': a aposta de pe era {nivel:.2f}")
             gasto[m[1]] += b - rua_put[m[1]]
             bruto[m[1]] += b - rua_put[m[1]]
@@ -102,10 +104,13 @@ def problemas(texto: str) -> list[str]:
         if allin and (m := re.match(r"(.+?): ", linha)) and m[1] in stack:
             sobra = stack[m[1]] - bruto[m[1]]
             if abs(sobra) > TOL:
-                erros.append(f"'{linha.strip()}': all-in mas o stack {stack[m[1]]:g} - o que ele pos = {sobra:.2f}")
+                sobras.append((f"'{linha.strip()}': all-in mas o stack {stack[m[1]]:g} - o que ele pos = {sobra:.2f}", sobra))
     for p, v in bruto.items():
         if p in stack and v - stack[p] > TOL:
             erros.append(f"{p} pos {v:.2f}, mais que o stack {stack[p]:g}")
+    # mesa em yuan: o all-in fica ¥10 (ou ¥5) abaixo do stack, e e o rake que a mesa tira, nao erro (o dono, 04/nov,
+    # nas 35 maos da aba Conferir); sobra maior que o rake, ou negativa, continua sendo erro
+    erros += [e for e, sobra in sobras if not 0 < sobra <= (rake or 0) + TOL]
     if total is None:
         return erros + ["sem a linha 'Total pot ... | Rake ...'"]
     soma = sum(gasto.values())

@@ -1086,7 +1086,7 @@ def conferir_txt(con: sqlite3.Connection, s: dict) -> dict:
     arq = RAIZ / "hh" / "maos" / f"{f['hand_id']}.txt"
     agora = arq.read_text(encoding="utf-8") if arq.is_file() else None
     return {**base, "mao": dados_da_mao(con, f["hand_id"]),
-            "txt": {"achados": f.get("achados", []), "antes": f.get("txt_antes"), "agora": agora,
+            "txt": {"achados": f.get("achados", []), "antes": f.get("txt_antes"), "agora": agora, "pergunta": f.get("pergunta"),
                     "problemas_agora": checa_txt.problemas(agora) if agora else ["a mao nao tem .txt em hh/maos"]}}
 
 
@@ -1105,12 +1105,56 @@ def parecer_txt(con: sqlite3.Connection, corpo: dict) -> dict:
     return conferir_txt(con, Handler.saude_cache or saude(con))
 
 
+def recusadas_pendentes(con: sqlite3.Connection) -> tuple[list[dict], int]:
+    """Os prints em recusadas/ sem parecer do dono, com o motivo do leitor e o diagnostico do Claude
+    (`fila_recusadas.json`, {png: texto}, fora do git)."""
+    arq = RAIZ / "fila_recusadas.json"
+    try:
+        diag = json.loads(arq.read_text(encoding="utf-8")) if arq.is_file() else {}
+    except ValueError:
+        diag = {}
+    feitos = {h for (h,) in con.execute("SELECT sha256 FROM pareceres_recusas")}
+    todas = []
+    for png, motivo in con.execute("SELECT png, motivo FROM recusas ORDER BY png"):
+        p = RAIZ / "recusadas" / png
+        if p.is_file():
+            todas.append({"png": png, "motivo": motivo, "diagnostico": diag.get(png),
+                          "sha256": hashlib.sha256(p.read_bytes()).hexdigest()})
+    return [r for r in todas if r["sha256"] not in feitos], len(todas)
+
+
+def conferir_recusada(con: sqlite3.Connection, s: dict) -> dict:
+    pendentes, total = recusadas_pendentes(con)
+    return {"modo": "recusadas", "saude": s, "campos": CAMPOS_ERRO, "restantes": len(pendentes), "total": total,
+            "mao": None, "recusa": pendentes[0] if pendentes else None}
+
+
+def parecer_recusa(con: sqlite3.Connection, corpo: dict) -> dict:
+    """O dono olhou o print recusado: ok = a recusa esta certa; senao obs diz o que devia entrar."""
+    png = str(corpo.get("png", ""))
+    r = next((r for r in recusadas_pendentes(con)[0] if r["png"] == png), None)
+    if not r:
+        raise ValueError("print fora da fila de recusadas")
+    ok = bool(corpo.get("ok"))
+    obs = str(corpo.get("obs") or "")[:1000] or None
+    if not ok and not obs:
+        raise ValueError("diga o que devia entrar")
+    with con:
+        con.execute("INSERT OR REPLACE INTO pareceres_recusas VALUES (?,?,?,?,?)",
+                    (r["sha256"], png, int(ok), obs, tracker.agora()))
+    copiar_conferencias(con)
+    return conferir_recusada(con, Handler.saude_cache or saude(con))
+
+
 def conferir(con: sqlite3.Connection, corpo: dict) -> dict:
     """A proxima mao a conferir: sorteada entre as nao conferidas, ou a primeira da fila de suspeitas; no modo
-    nicks, o proximo par de nicks que podem ser o mesmo jogador; no modo txt, a fila da transcricao."""
+    nicks, o proximo par de nicks que podem ser o mesmo jogador; no modo txt, a fila da transcricao; no modo
+    recusadas, o proximo print recusado sem parecer."""
     s = Handler.saude_cache or saude(con)
     if corpo.get("modo") == "txt":
         return conferir_txt(con, s)
+    if corpo.get("modo") == "recusadas":
+        return conferir_recusada(con, s)
     if corpo.get("modo") == "nicks":
         par, restantes = proximo_nick(con)
         return {"modo": "nicks", "nick": par, "restantes": restantes, "mao": None, "saude": s, "campos": CAMPOS_ERRO}
@@ -1151,7 +1195,8 @@ def copiar_conferencias(con: sqlite3.Connection) -> Path:
     pasta BOMBPOT_COPIA (a do drive) ou, sem ela, ao lado do banco (fora do git)."""
     pasta = Path(os.environ.get("BOMBPOT_COPIA") or RAIZ)
     dados = {t: [dict(zip([c[0] for c in cur.description], r)) for r in cur]
-             for t in ("conferencias", "aliases", "nicks_conferidos", "liberadas", "pareceres_txt") for cur in [con.execute(f"SELECT * FROM {t}")]}
+             for t in ("conferencias", "aliases", "nicks_conferidos", "liberadas", "pareceres_txt", "pareceres_recusas")
+             for cur in [con.execute(f"SELECT * FROM {t}")]}
     arq = pasta / "conferencias_bombpot.json"
     arq.write_text(json.dumps(dados, ensure_ascii=False, indent=1), encoding="utf-8")
     return arq
@@ -1259,12 +1304,15 @@ class Handler(SimpleHTTPRequestHandler):
             return self._json({**opcoes(self.con), "saude": Handler.saude_cache})
         if self.path.startswith("/print/"):
             nome = unquote(self.path[len("/print/"):])
-            # so serve print de mao do banco: nada de caminho montado pelo navegador
-            if not self.con.execute("SELECT 1 FROM hands WHERE png = ?", (nome,)).fetchone():
+            # so serve print de mao do banco ou recusado: nada de caminho montado pelo navegador
+            if self.con.execute("SELECT 1 FROM hands WHERE png = ?", (nome,)).fetchone():
+                arq = RAIZ / "processadas" / nome
+            elif self.con.execute("SELECT 1 FROM recusas WHERE png = ?", (nome,)).fetchone():
+                arq = RAIZ / "recusadas" / nome
+            else:
                 return self._json({"erro": "print desconhecido"}, 404)
-            arq = RAIZ / "processadas" / nome
             if not arq.is_file():
-                return self._json({"erro": "print nao esta em processadas/"}, 404)
+                return self._json({"erro": f"print nao esta em {arq.parent.name}/"}, 404)
             self.send_response(200)
             self.send_header("Content-Type", "image/png")
             self.end_headers()
@@ -1289,6 +1337,7 @@ class Handler(SimpleHTTPRequestHandler):
                  "/api/leaks": lambda con, filtros: spots(leaks(con, filtros)),
                  "/api/maos": maos, "/api/mao": mao,
                  "/api/jogadores": jogadores, "/api/juntar": juntar, "/api/conferir": conferir, "/api/marcar": marcar, "/api/parecer_txt": parecer_txt,
+                 "/api/parecer_recusa": parecer_recusa,
                  "/api/serie": lambda con, corpo: resultados.serie(con, str(corpo.get("nome", "")),
                                                                    filtros=corpo.get("filtros"))}
         if self.path not in rotas:

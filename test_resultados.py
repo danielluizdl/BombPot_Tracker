@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+import auditar
 import resultados as r
 
 BANCO = Path(__file__).resolve().parent / "bombpot.db"
@@ -99,12 +100,14 @@ def test_banco_real_quem_perde_perdeu_o_que_pos(con):
     for hid, *resto in con.execute("SELECT hand_id, rua, pos, verbo, valor, allin FROM acoes ORDER BY hand_id, ordem"):
         acoes[hid].append(tuple(resto))
     erradas = []
-    for hid, n, ante in con.execute("SELECT id, n_jogadores, ante_bb FROM hands WHERE obs IS NULL"):
+    for hid, n, ante, unidade in con.execute("SELECT id, n_jogadores, ante_bb, unidade FROM hands WHERE obs IS NULL"):
         nets = dict(con.execute("SELECT pos, net FROM jogadores WHERE hand_id = ?", (hid,)))
         put = r.investido(n, ante, list(nets), acoes[hid])
         foldaram = {a[1] for a in acoes[hid] if a[2] == "Fold"}
+        # o arredondamento soma por valor grande (ID_1309290333301948416: call all-in 161 e saldo -205, 0,7 de folga)
+        tol = max(0.5, auditar.tolerancia(unidade, [a[3] for a in acoes[hid]] + list(nets.values())))
         for p, v in nets.items():
-            if (p in foldaram and abs(-v - put[p]) > 0.5) or -v > put[p] + 0.5:
+            if (p in foldaram and abs(-v - put[p]) > tol) or -v > put[p] + tol:
                 erradas.append((hid, p, v, put[p]))
     assert erradas == []
 
@@ -205,5 +208,7 @@ def test_banco_real_seguro_pago_vira_o_resultado_do_poker(con):
     assert net("1320577398652190720", "SB") == -71.0 and net("1320577398652190720", "MP") == 174.5
     assert net("1317681494711513088", "UTG") is None
     # desde o leitor 28-bdf0a4c (aceito em 23/out) o proprio Replayer grava o saldo de poker de quem o seguro pagou:
-    # os tres saldos acima ja vem da leitura e o resultados.py nao reconstroi mais nenhum
-    assert r.FORA["seguro_reconstruido"] == 0 and r.FORA["saldo_nao_confere"] == 1
+    # os tres saldos acima ja vem da leitura. As maos do time (03/nov) trouxeram 3 que ele nao grava: duas em mesa de
+    # yuan, onde "sobrou 10 do pote" (o mesmo residuo do all-in de la) e o resultados.py reconstroi pela regra acima;
+    # a 4a (1333334830101327872, leitor 30): BB pagou o all-in de 143 do UTG e perdeu tudo, -169,4 (a tela diz -170)
+    assert r.FORA["seguro_reconstruido"] == 4 and r.FORA["saldo_nao_confere"] == 2

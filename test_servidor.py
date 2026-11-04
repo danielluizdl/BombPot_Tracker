@@ -52,7 +52,7 @@ def test_conferir_sorteia_marca_e_mede(con, tmp_path):
     r = servidor.conferir(con, {})
     assert r["modo"] == "sorteio" and r["saude"]["conferidas"] == 0
     primeira = r["mao"]["hand_id"]
-    assert r["mao"]["png"] in ("a.png", "b.png") and r["mao"]["linhas"]
+    assert r["mao"]["png"].startswith("ID_") and r["mao"]["linhas"]
     r = servidor.marcar(con, {"hand_id": primeira, "ok": True})
     assert r["saude"]["conferidas"] == 1 and r["saude"]["erros"] == 0 and r["saude"]["teto"] == 0.95
     segunda = r["mao"]["hand_id"]
@@ -71,13 +71,13 @@ def test_conferir_sorteia_marca_e_mede(con, tmp_path):
 
 
 def test_mao_da_fila_de_suspeitas_nao_entra_na_taxa(con):
-    con.execute("UPDATE hands SET pior_rank = 0.13 WHERE png = 'a.png'")
+    con.execute("UPDATE hands SET pior_rank = 0.13 WHERE id = '1311804268404871168'")
     con.commit()
     s = servidor.saude(con)
     assert len(s["suspeitas"]) == 1
     servidor.Handler.saude_cache = s
     r = servidor.conferir(con, {"modo": "suspeita"})
-    assert r["mao"]["png"] == "a.png"
+    assert r["mao"]["png"] == "ID_1311804268404871168.png"
     r = servidor.marcar(con, {"hand_id": r["mao"]["hand_id"], "ok": True, "modo": "suspeita"})
     assert r["saude"]["conferidas"] == 0 and r["saude"]["conferidas_total"] == 1 and r["saude"]["suspeitas"] == []
 
@@ -182,7 +182,7 @@ def test_conferir_nicks_mostra_o_par_com_parecer_e_avanca(con, tmp_path):
     r = servidor.conferir(con, {"modo": "nicks"})
     par = r["nick"]
     assert {par["a"], par["b"]} == {"zzTesteA", "zzTesteB"} and r["restantes"] >= 1
-    assert par["maos"]["a"][0]["png"] in ("a.png", "b.png") and par["maos"]["a"][0]["pos"] == "BB"
+    assert par["maos"]["a"][0]["png"].startswith("ID_") and par["maos"]["a"][0]["pos"] == "BB"
     if (par["a"], par["b"]) == ("zzTesteA", "zzTesteB"):
         assert par["parecer"]["veredito"] == "mesmo"
     r2 = servidor.juntar(con, {"a": par["a"], "b": par["b"], "junta": True, "modo": "nicks"})
@@ -303,3 +303,21 @@ def test_conferir_txt_mostra_a_fila_e_grava_o_parecer(con):
     assert depois["mao"] is None and depois["restantes"] == 0
     assert con.execute("SELECT ok FROM pareceres_txt WHERE hand_id = ?", (hid,)).fetchone() == (1,)
     assert con.execute("SELECT count(*) FROM conferencias").fetchone() == (0,)  # nao entra na taxa de erro
+
+
+def test_conferir_recusadas_mostra_o_print_e_grava_o_parecer(con):
+    import json
+
+    (servidor.RAIZ / "recusadas").mkdir(exist_ok=True)
+    (servidor.RAIZ / "recusadas" / "x.png").write_bytes(b"png")
+    with con:
+        con.execute("INSERT INTO recusas VALUES ('x.png', 'nao e bomb pot', '2026-11-03T00:00:00Z')")
+        con.execute("INSERT INTO recusas VALUES ('sumiu.png', 'sem HAND ID', '2026-11-03T00:00:00Z')")  # sem arquivo: fora
+    (servidor.RAIZ / "fila_recusadas.json").write_text(json.dumps({"x.png": "mesa normal"}), encoding="utf-8")
+    r = servidor.conferir(con, {"modo": "recusadas"})
+    assert r["modo"] == "recusadas" and r["total"] == 1 and r["recusa"]["diagnostico"] == "mesa normal"
+    with pytest.raises(ValueError, match="diga o que"):
+        servidor.parecer_recusa(con, {"png": "x.png", "ok": False})
+    depois = servidor.parecer_recusa(con, {"png": "x.png", "ok": True})
+    assert depois["recusa"] is None and depois["restantes"] == 0
+    assert con.execute("SELECT png, ok FROM pareceres_recusas").fetchall() == [("x.png", 1)]

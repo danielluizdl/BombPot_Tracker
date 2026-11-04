@@ -10,7 +10,12 @@ Tracker de bomb pots do WPT Global: print -> mão (via `wptparse` do
 tracker.py     PNG -> hands/acoes/jogadores (SQLite) + .txt; processar / vigiar / refazer / aceitar / auditar.
                Cada mao guarda versao_leitor (VERSAO-commit do Replayer, +sujo), sha256 e mtime do PNG e a pior
                distancia de template das cartas (pior_rank/pior_naipe). UNIQUE(png): um print, uma mao. Prints em
-               processadas/ = ID_<hand id>.png; print de mao que ja esta no banco e apagado (nao vira mao).
+               processadas/ = ID_<hand id>.png (o registrar renomeia). Outro print do mesmo HAND ID (`otica`): mesmo
+               hero = repetido, apagado; outro hero (colega do time) = tabela `oticas` + ID_<id>_<pos do hero>.png, a
+               mao continua uma so e ganha as cartas/nick que faltavam (o outro hero vira hero = 1 tambem); se as duas
+               leituras divergem (`divergencias`), o 2o print vai para recusadas. O .txt e o do 1o print.
+               Print sem hero (dono assistindo) entra. O `ler` recusa showdown com vivo sem cartas (o Replayer as vezes nao
+               acha as cartas do assento de cima e nao reclama).
                refazer NUNCA mexe no banco: rele processadas/+recusadas/ para bombpot_novo.db (+hh_novo/) e escreve
                refazer_<versao>.txt com o diff; aceitar audita, copia o banco (bombpot_antes_aceitar.db), troca as 4
                tabelas da leitura numa transacao, move os prints que mudaram de pasta e grava REPLAYER_OK.
@@ -53,6 +58,9 @@ servidor.py    site local (127.0.0.1:8770): Estudo = `linha()` (a historia da ma
                mao lida em BB (sem moeda no print) entra pelo limite do .txt ($0.10/$0.20, convencao do export);
                aba Conferir modo .txt (`conferir_txt`/`parecer_txt`): a fila `fila_txt.json` (fora do git) com o achado,
                o .txt de antes e o de agora; o parecer vai para `pareceres_txt` (nao entra na taxa de erro);
+               aba Conferir modo Recusadas (`conferir_recusada`/`parecer_recusa`): cada print de recusadas/ com o motivo
+               e o diagnostico do Claude (`fila_recusadas.json`, fora do git); o parecer vai para `pareceres_recusas`
+               (por sha256; ok = recusa certa, 0 = devia entrar com obs);
                Ver mãos (`maos()`: Estudo ou nó da MDA, 10 por vez, todas até 1.000) e replayer (`mao()`/`quadros()`:
                cada estado da mesa em BB, com os quirks do WPT normalizados; o pop-up mostra o print ao lado)
 public/        a tela (HTML/JS puro, tema do DESIGN.md do MetaLens)
@@ -61,7 +69,7 @@ test_banco_real.py  refaz as contas do site direto da tabela acoes (independente
 ```
 
 Dado humano (o refazer nao recria; vai para `conferencias_bombpot.json` em `BOMBPOT_COPIA`): tabelas
-`pareceres_txt`, `conferencias` (o que a leitura dizia quando o dono conferiu: mao conferida que muda trava o aceitar) e `aliases`.
+`pareceres_txt`, `pareceres_recusas`, `conferencias` (o que a leitura dizia quando o dono conferiu: mao conferida que muda trava o aceitar) e `aliases`.
 
 Upgrade do Replayer: `python tracker.py refazer` -> ler o refazer_*.txt -> `python tracker.py aceitar`.
 
@@ -93,6 +101,10 @@ Quirks do WPT:
 - EV do blefe e "precisa foldar" usam o RISCO da agressao (`decisoes.risco`, `ruas.raise_risco`): o que ele poe na hora /
   pote antes dele. Na bet e o tamanho; no raise inclui o call embutido (bet 10 em 100, raise para 30 = 30/110 -> precisa 21%,
   nao o "tamanho" de 20/120). O tamanho do raise (aumento / (pote + call)) so agrupa as faixas;
+- mesa em yuan (¥, mesas do time, 03/nov): o all-in fica ¥10 (ou ¥5) abaixo do que sobrava no stack (ID_1337173117551284224:
+  stack 3.162 depois do ante e do raise, "Raise ¥3,152 All-in"); o banco e o print batem, o .txt do Replayer nao fecha
+  (29 maos em test_banco_real). Baralho de 4 cores com a carta inteira colorida (japira): 7 colorido inclinado no
+  assento de cima ja foi lido como 10 (2 de 167, as duas pegas pela auditoria e corrigidas no .fix.json);
 - -1 BB no saldo de quem GANHOU cabe no rake (ate 3,1 BB): nenhuma checagem pega; no perdedor a conta e exata.
 
 Ao escrever Python por heredoc no Bash desta maquina, `\\r`/`\\n` dentro de string viraram caracteres de

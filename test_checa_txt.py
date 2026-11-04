@@ -55,5 +55,8 @@ def test_quem_recolhe_tem_de_ser_quem_leva_pelas_cartas():
 def test_bet_escrita_como_raise_e_allin_com_sobra():
     texto = CERTO.replace("P2: bets $16.88", "P2: raises $16.80 to $16.88")
     assert any("ninguem tinha apostado" in e for e in checa_txt.problemas(texto))
+    # sobra ate o rake e o que a mesa em yuan faz (o dono, 04/nov); acima dele, erro
     sobra = CERTO.replace("Seat 3: P3 ($124.40 in chips)", "Seat 3: P3 ($124.80 in chips)")
-    assert any("all-in mas o stack 124.8" in e for e in checa_txt.problemas(sobra))
+    assert not any("all-in mas o stack" in e for e in checa_txt.problemas(sobra))
+    sobra = CERTO.replace("Seat 3: P3 ($124.40 in chips)", "Seat 3: P3 ($125.40 in chips)")
+    assert any("all-in mas o stack 125.4" in e for e in checa_txt.problemas(sobra))

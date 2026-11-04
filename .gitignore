@@ -21,3 +21,5 @@ nicks_pendentes/
 renomeados_*.json
 fila_txt.json
 diario/
+time/
+fila_recusadas.json

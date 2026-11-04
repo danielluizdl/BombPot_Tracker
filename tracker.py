@@ -47,7 +47,7 @@ REPLAYER = Path(os.environ.get("POKER_REPLAYER", str(RAIZ.parent / "Poker_Replay
 os.environ.setdefault("POKER_REPLAYER_DADOS", str(RAIZ / "dados_wpt"))
 sys.path.insert(0, str(REPLAYER))
 
-from wptparse import dicionarios, jogadores as jogadores_wpt, lotes  # noqa: E402
+from wptparse import dicionarios, fixes, jogadores as jogadores_wpt, lotes  # noqa: E402
 from wptparse.armario import VERSAO  # noqa: E402
 from wptparse.cards import read_rank  # noqa: E402
 from wptparse import hand as wpt_hand  # noqa: E402
@@ -108,6 +108,15 @@ CREATE TABLE IF NOT EXISTS liberadas (sha256 TEXT PRIMARY KEY, png TEXT NOT NULL
 -- parecer do dono sobre a transcricao da mao para o .txt (aba Conferir, modo .txt): a leitura certa e o arquivo errado
 -- sao coisas diferentes, entao isto nao entra na taxa de erro nem tira a mao do estudo
 CREATE TABLE IF NOT EXISTS pareceres_txt (hand_id TEXT PRIMARY KEY, ok INTEGER NOT NULL, obs TEXT, quando TEXT NOT NULL);
+-- parecer do dono sobre um print recusado (aba Conferir, modo Recusadas): ok = a recusa esta certa; 0 = devia entrar
+-- (obs diz o que falta). Pelo sha256: o mesmo print renomeado continua com o parecer
+CREATE TABLE IF NOT EXISTS pareceres_recusas (sha256 TEXT PRIMARY KEY, png TEXT NOT NULL, ok INTEGER NOT NULL, obs TEXT,
+  quando TEXT NOT NULL);
+-- outro print do mesmo HAND ID, de outro jogador do time (outro hero): a mao continua uma so em hands/acoes; deste
+-- print vem o que o primeiro nao mostra (as cartas do outro hero, que vira hero = 1 tambem), e a leitura dele tem de
+-- bater com a do banco (divergencias), senao vai para recusadas
+CREATE TABLE IF NOT EXISTS oticas (png TEXT PRIMARY KEY, hand_id TEXT NOT NULL REFERENCES hands(id),
+  hero_pos TEXT NOT NULL, sha256 TEXT, versao_leitor TEXT, lido_em TEXT NOT NULL);
 """
 # colunas que bancos antigos nao tem (o CREATE TABLE IF NOT EXISTS nao as acrescenta)
 COLUNAS_NOVAS = {"hands": ("obs TEXT", "versao_leitor TEXT", "sha256 TEXT", "mtime TEXT", "pior_rank REAL", "notas TEXT"),
@@ -275,21 +284,86 @@ def linhas(hand, png_nome: str, liberadas: frozenset = frozenset()) -> tuple[tup
     return mao, acoes, jogadores
 
 
-def destino_livre(png: Path, pasta: Path) -> Path:
-    """Onde o PNG vai parar na pasta: o mesmo nome, ou 'nome (1).png' se ja houver um (o mesmo print salvo de novo)."""
+def destino_livre(png: Path, pasta: Path, nome: str | None = None) -> Path:
+    """Onde o PNG vai parar na pasta: `nome` (padrao: o do arquivo), ou 'nome (1).png' se ja houver um."""
     if png.parent.resolve() == pasta.resolve():  # relendo recusadas/ e recusada de novo: fica onde esta
         return png
-    destino, n = pasta / png.name, 1
+    alvo = Path(nome or png.name)
+    destino, n = pasta / alvo.name, 1
     while destino.exists():
-        destino = pasta / f"{png.stem} ({n}){png.suffix}"
+        destino = pasta / f"{alvo.stem} ({n}){alvo.suffix}"
         n += 1
     return destino
+
+
+def divergencias(con: sqlite3.Connection, mao: tuple, acoes: list, jogadores: list) -> list[str]:
+    """O que esta leitura do HAND ID diz diferente da que ja esta no banco: dois prints da mesma mao (oticas) sao
+    duas leituras independentes, e tem de bater. Na unidade BB a tela arredonda (ate 0,1; 0,5 a partir de 100 BB)."""
+    hid = mao[0]
+    n, ante, board, unidade = con.execute("SELECT n_jogadores, ante_bb, board, unidade FROM hands WHERE id = ?",
+                                          (hid,)).fetchone()
+
+    def perto(a, b):
+        if a is None or b is None:
+            return a is b
+        tol = 0.011 if "BB" not in (unidade, mao[5]) else 0.51 if max(abs(a), abs(b)) >= 100 else 0.11
+        return abs(a - b) <= tol
+    saida = []
+    if n != mao[2]:
+        saida.append(f"jogadores {n} x {mao[2]}")
+    if board != mao[4]:
+        saida.append(f"board {board} x {mao[4]}")
+    if not perto(ante, mao[3]):
+        saida.append(f"ante {ante} x {mao[3]}")
+    velhas = con.execute("SELECT rua, pos, verbo, valor, allin FROM acoes WHERE hand_id = ? ORDER BY ordem", (hid,)).fetchall()
+    novas = [a[2:7] for a in acoes]
+    if [v[:3] + (v[4],) for v in velhas] != [a[:3] + (a[4],) for a in novas]:
+        saida.append(f"acoes {len(velhas)} x {len(novas)} (sequencia diferente)")
+    else:
+        saida += [f"{v[0]} {v[1]} {v[2]} {v[3]} x {a[3]}" for v, a in zip(velhas, novas) if not perto(v[3], a[3])]
+    banco = {p: (st, net, cs) for p, st, net, cs in con.execute(
+        "SELECT pos, stack, net, cartas FROM jogadores WHERE hand_id = ?", (hid,))}
+    for j in jogadores:
+        st, net, cs = banco.get(j[1], (None, None, None))
+        if j[1] not in banco:
+            saida.append(f"{j[1]} nao esta na mao do banco")
+        elif not perto(st, j[3]) or not perto(net, j[4]):
+            saida.append(f"{j[1]} stack/saldo {st}/{net} x {j[3]}/{j[4]}")
+        elif cs and j[5] and set(cs.split()) != set(j[5].split()):
+            saida.append(f"{j[1]} cartas {cs} x {j[5]}")
+    return saida
+
+
+def otica(con: sqlite3.Connection, png_nome: str, mao: tuple, acoes: list, jogadores: list) -> str:
+    """Outro print de um HAND ID que ja esta no banco. Devolve 'repetida' (mesmo hero: o mesmo print salvo de novo,
+    nao acrescenta nada), 'otica' (outro hero, leitura batendo: juntou as cartas e o nick que faltavam e gravou em
+    oticas) ou o motivo da recusa (as duas leituras divergem: uma esta errada e nao da para saber qual)."""
+    mao = tuple(mao) + (None,) * (len(COLS_HANDS) - len(mao))
+    hid = mao[0]
+    hero = next((j[1] for j in jogadores if j[6]), None)
+    herois = {p for (p,) in con.execute("SELECT pos FROM jogadores WHERE hand_id = ? AND hero = 1", (hid,))}
+    if hero is None or hero in herois:
+        return "repetida"
+    diverge = divergencias(con, mao, acoes, jogadores)
+    if diverge:
+        return f"outra otica de {hid} diverge do banco: " + "; ".join(diverge)
+    with con:
+        for j in jogadores:
+            con.execute("UPDATE jogadores SET cartas = COALESCE(cartas, ?), nome = COALESCE(nome, ?), "
+                        "hero = MAX(hero, ?) WHERE hand_id = ? AND pos = ?", (j[5], j[8], j[6], hid, j[1]))
+        con.execute("INSERT OR REPLACE INTO oticas VALUES (?,?,?,?,?,?)", (png_nome, hid, hero, mao[9], mao[8], agora()))
+    return "otica"
 
 
 def mover(png: Path, destino: Path) -> None:
     destino.parent.mkdir(exist_ok=True)
     if png != destino:
         png.replace(destino)
+        # O .fix.json e achado pelo nome do print: renomeado (R-B.png -> ID_<id>.png, ou a 2a otica), ele tem de ir
+        # junto, senao o refazer le a mao sem a correcao. Vai com o print que acabou de ser lido com ele.
+        fix, novo = fixes.caminho(png), fixes.caminho(destino)
+        if fix != novo and fix.exists() and not novo.exists():
+            fix.replace(novo)
 
 
 def sem_faixa_preta(img: np.ndarray) -> np.ndarray:
@@ -351,6 +425,13 @@ def ler(png: Path, liberadas: dict | None = None, deduzidas: dict | None = None)
             hand = build(png, img=img, usar_armario=False, gravar=False)
         livres = (liberadas or {}).get(sha, frozenset())
         mao, acoes, jogadores = linhas(hand, png.name, livres)
+        # sem hero (ID_1310734457309802496: o dono do print assistia, sentado fora) entra: vale o que aconteceu na mao
+        # (o dono, 03/nov)
+        # ID_1335884070169665536: o Replayer nao achou as cartas do assento de cima (por cima do avatar) e nao
+        # reclamou; com dois vivos no fim, quem disputou mostrou as cartas, e o vencedor nao se confere sem elas
+        vivos = [j for j in jogadores if j[1] not in {a[3] for a in acoes if a[4] == "Fold"}]
+        if len(vivos) > 1 and any(j[5] is None for j in vivos):
+            raise Recusa("showdown sem as cartas de " + ", ".join(j[1] for j in vivos if j[5] is None))
         _, humanas, outras = separar_issues(list(hand.issues))
         # o export recusa o que nao fecha (fichas, campo faltando): vale para o banco tambem, menos na mao marcada
         # (D6), onde o que nao fecha e justamente o saldo do seguro, e na liberada, que ja foi conferida no print
@@ -382,10 +463,24 @@ def registrar(png: Path, hand, resultado, con: sqlite3.Connection, raiz: Path = 
             lotes.gravar(hand, raiz=raiz / "hh")
             mover(png, guardado)
             return "ok"
-        # o mesmo print salvo de novo: apagado (o dono, 28/out); processadas/ tem o print da mao, um por mao
-        png.unlink()
-        return "repetida"
-    destino = destino_livre(png, raiz / "processadas")
+        if _sha(png) in {s for (s,) in con.execute(
+                "SELECT sha256 FROM hands WHERE id = ? UNION SELECT sha256 FROM oticas WHERE hand_id = ?", (mao[0], mao[0]))}:
+            r = "repetida"  # o mesmo arquivo de novo
+        else:
+            destino = destino_livre(png, raiz / "processadas", f"ID_{mao[0]}_{next(j[1] for j in jogadores if j[6])}.png")
+            r = otica(con, destino.name, mao, acoes, com_anonimos(hand, jogadores))
+        if r == "otica":
+            mover(png, destino)  # pyright: ignore[reportPossiblyUnboundVariable] - otica so sai do else acima
+        elif r == "repetida":  # o mesmo print salvo de novo: apagado (o dono, 28/out); um print por hero
+            png.unlink()
+        else:
+            destino = destino_livre(png, raiz / "recusadas")
+            with con:
+                con.execute("INSERT OR REPLACE INTO recusas VALUES (?,?,?)", (destino.name, r, agora()))
+            mover(png, destino)
+        return r
+    # o nome do arquivo e o HAND ID (o print do time chega como 'bomb 2413.png')
+    destino = destino_livre(png, raiz / "processadas", f"ID_{mao[0]}.png")
     jogadores = com_anonimos(hand, jogadores)
     with con:  # o banco guarda o nome com que o PNG fica em processadas/ (o /print/ do site procura por ele)
         gravar_linhas(con, (mao[0], destino.name, *mao[2:]), acoes, jogadores)
@@ -441,7 +536,7 @@ def processar_pasta(pasta: Path, con: sqlite3.Connection, raiz: Path = RAIZ,
         lidas = pool.imap(leitor, pngs) if pool else map(leitor, pngs)
         for i, (png, hand, resultado) in enumerate(lidas, 1):
             r = registrar(png, hand, resultado, con, raiz)
-            chave = r if r in ("ok", "repetida") else "recusada"
+            chave = r if r in ("ok", "repetida", "otica") else "recusada"
             contagem[chave] = contagem.get(chave, 0) + 1
             print(f"  {i}/{len(pngs)}  {chave:<9} {png.name}" + ("" if chave != "recusada" else f"  ({r})"),
                   flush=True)
@@ -451,7 +546,7 @@ def processar_pasta(pasta: Path, con: sqlite3.Connection, raiz: Path = RAIZ,
     return contagem
 
 
-TABELAS_DA_LEITURA = ("hands", "acoes", "jogadores", "recusas")  # o que o refazer refaz; conferencias fica
+TABELAS_DA_LEITURA = ("hands", "acoes", "jogadores", "recusas", "oticas")  # o que o refazer refaz; conferencias fica
 
 
 def refazer(con: sqlite3.Connection, raiz: Path = RAIZ, processos: int = PROCESSOS) -> dict[str, int]:
@@ -466,7 +561,7 @@ def refazer(con: sqlite3.Connection, raiz: Path = RAIZ, processos: int = PROCESS
     shutil.rmtree(hh_novo, ignore_errors=True)
     novo = abrir(novo_db)
     pngs = sorted((raiz / "processadas").glob("*.png")) + sorted((raiz / "recusadas").glob("*.png"))
-    lidas_n = {"maos": 0, "recusadas": 0, "repetidas": 0, "nome_nas_duas_pastas": 0}
+    lidas_n = {"maos": 0, "oticas": 0, "recusadas": 0, "repetidas": 0, "nome_nas_duas_pastas": 0}
     pool = Pool(min(processos, len(pngs)), _filho) if processos > 1 and len(pngs) > 1 else None
     try:
         leitor = functools.partial(ler, liberadas=liberadas(con), deduzidas=deduzidas(con))
@@ -476,7 +571,14 @@ def refazer(con: sqlite3.Connection, raiz: Path = RAIZ, processos: int = PROCESS
                     novo.execute("INSERT OR REPLACE INTO recusas VALUES (?,?,?)", (png.name, resultado, agora()))
                     lidas_n["recusadas"] += 1
                 elif novo.execute("SELECT 1 FROM hands WHERE id = ?", (resultado[0][0],)).fetchone():
-                    lidas_n["repetidas"] += 1  # o mesmo print salvo duas vezes: vale o primeiro na ordem
+                    # outro print da mao: o mesmo hero salvo duas vezes (vale o primeiro na ordem) ou outra otica
+                    mao, acoes, jogadores = resultado
+                    r = otica(novo, png.name, mao, acoes, com_anonimos(hand, jogadores))
+                    if r in ("repetida", "otica"):
+                        lidas_n[r + "s"] += 1
+                    else:
+                        novo.execute("INSERT OR REPLACE INTO recusas VALUES (?,?,?)", (png.name, r, agora()))
+                        lidas_n["recusadas"] += 1
                 elif novo.execute("SELECT 1 FROM hands WHERE png = ?", (png.name,)).fetchone():
                     lidas_n["nome_nas_duas_pastas"] += 1  # outro print com o mesmo nome em processadas/: fica fora
                 else:
@@ -530,6 +632,12 @@ def _nicks_do_grupo(assin: dict, real_de: dict[str, str]) -> dict:
     return {**assin, "jogadores": [r[:7] + [real_de.get(r[7], r[7])] for r in assin["jogadores"]]}
 
 
+def _sem_oticas(assin: dict, herois: set[str]) -> dict:
+    """A assinatura sem as cartas e o hero de quem entrou por outro print (oticas): a mao conferida que ganha as cartas
+    do colega nao mudou de leitura."""
+    return {**assin, "jogadores": [r[:4] + [None, None] + r[6:] if r[0] in herois else r for r in assin["jogadores"]]}
+
+
 def comparar(con: sqlite3.Connection, novo: sqlite3.Connection) -> tuple[dict[str, int], list[str]]:
     """Banco atual x banco do refazer, mao a mao. Alertas primeiro: mao conferida que mudou, print cujo HAND ID
     mudou (era o caso em que o refazer antigo deixava duas maos para um print)."""
@@ -540,6 +648,9 @@ def comparar(con: sqlite3.Connection, novo: sqlite3.Connection) -> tuple[dict[st
     conferidas = dict(con.execute("SELECT hand_id, assinatura FROM conferencias WHERE ok = 1"))
     import resultados  # aqui: resultados importa decisoes, que importa tracker
     real_de = resultados.principais(con)
+    herois_otica: dict[str, set[str]] = {}
+    for hid, pos in novo.execute("SELECT hand_id, hero_pos FROM oticas"):
+        herois_otica.setdefault(hid, set()).add(pos)
     contagem: dict[str, int] = dict.fromkeys(("igual", "mudou", "nova", "saiu", "id_mudou", "conferida_mudou"), 0)
     alertas, linhas_ = [], []
     for png, hid in sorted(velho_png.items()):
@@ -566,8 +677,9 @@ def comparar(con: sqlite3.Connection, novo: sqlite3.Connection) -> tuple[dict[st
         else:
             contagem["mudou"] += 1
             linhas_.append(f"mudou  {hid}: " + "; ".join(diferencas(antes, depois)))
-        if hid in conferidas and json.dumps(_nicks_do_grupo(json.loads(conferidas[hid]), real_de)) \
-                != json.dumps(_nicks_do_grupo(depois, real_de)):
+        h = herois_otica.get(hid, set())
+        if hid in conferidas and json.dumps(_sem_oticas(_nicks_do_grupo(json.loads(conferidas[hid]), real_de), h)) \
+                != json.dumps(_sem_oticas(_nicks_do_grupo(depois, real_de), h)):
             contagem["conferida_mudou"] += 1
             alertas.append(f"ALERTA conferida mudou  {hid}: "
                            + "; ".join(diferencas(json.loads(conferidas[hid]), depois)))
@@ -605,7 +717,7 @@ def aceitar(con: sqlite3.Connection, raiz: Path = RAIZ) -> str:
     finally:
         con.execute("DETACH DATABASE novo")
     # ponytail: os arquivos andam depois do commit; uma queda aqui deixa print na pasta errada (o auditar acusa)
-    for (png,) in con.execute("SELECT png FROM hands").fetchall():
+    for (png,) in con.execute("SELECT png FROM hands UNION SELECT png FROM oticas").fetchall():
         if not (raiz / "processadas" / png).exists() and (raiz / "recusadas" / png).exists():
             mover(raiz / "recusadas" / png, raiz / "processadas" / png)
     for (png,) in con.execute("SELECT png FROM recusas").fetchall():
@@ -686,7 +798,8 @@ def _sha(p: Path) -> str:
 def guardados(con: sqlite3.Connection, raiz: Path = RAIZ) -> set[str]:
     """sha256 dos prints que o tracker guarda (processadas/ pelo banco; recusadas/ e entrada/ lidos), so os
     que existem no disco: um print da origem com o mesmo conteudo ja tem copia identica aqui."""
-    g = {s for s, png in con.execute("SELECT sha256, png FROM hands") if (raiz / "processadas" / png).is_file()}
+    g = {s for s, png in con.execute("SELECT sha256, png FROM hands UNION SELECT sha256, png FROM oticas")
+         if (raiz / "processadas" / png).is_file()}
     return g | {_sha(p) for pasta in ("recusadas", "entrada") for p in (raiz / pasta).glob("*.png")}
 
 

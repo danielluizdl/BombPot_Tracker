@@ -82,6 +82,9 @@ def auditar(con: sqlite3.Connection, raiz: Path = RAIZ, pastas: set[str] | None 
     for hid, pos, net, cs, hero in con.execute("SELECT hand_id, pos, net, cartas, hero FROM jogadores"):
         jog[hid][pos] = (net, cs, hero)
     excluidas = {h for (h,) in con.execute("SELECT hand_id FROM conferencias WHERE ok = 0")}
+    oticas = defaultdict(list)  # outro print da mesma mao (tracker.otica): mais um hero e mais um arquivo
+    for hid, png in con.execute("SELECT hand_id, png FROM oticas"):
+        oticas[hid].append(png)
     out: dict[str, list[str]] = {k: [] for k in (
         "acao_ilegal", "cartas_repetidas", "hero_nao_unico", "n_jogadores", "board_curto", "soma_dos_saldos",
         "saldo_x_cartas", "fold_menos_8", "print_ausente", "leitor_nao_aceito", *INFORMATIVAS)}
@@ -96,7 +99,8 @@ def auditar(con: sqlite3.Connection, raiz: Path = RAIZ, pastas: set[str] | None 
         cartas = board.split() + [c for (_, cs, _) in J.values() if cs for c in cs.split()]
         if len(cartas) != len(set(cartas)):
             out["cartas_repetidas"].append(f"{hid}: {' '.join(cartas)}")
-        if sum(h for (_, _, h) in J.values()) != 1:
+        herois = sum(h for (_, _, h) in J.values())  # 0: print de quem assistia (entra, o dono 03/nov)
+        if herois != 1 + len(oticas[hid]) and not (herois == 0 and not oticas[hid]):
             out["hero_nao_unico"].append(hid)
         if n != len(J):
             out["n_jogadores"].append(f"{hid}: {n} na mao, {len(J)} jogadores lidos")
@@ -105,8 +109,9 @@ def auditar(con: sqlite3.Connection, raiz: Path = RAIZ, pastas: set[str] | None 
         showdown = len(set(J) - foldaram) >= 2  # mais de um vivo no fim: o board correu ate o river
         if len(board.split()) < (5 if "river" in ruas or showdown else 4 if "turn" in ruas else 3):
             out["board_curto"].append(f"{hid}: {board}")
-        if not any((raiz / p / png).is_file() for p in pastas):
-            out["print_ausente"].append(f"{hid}: {png}")
+        for arq in [png] + oticas[hid]:
+            if not any((raiz / p / arq).is_file() for p in pastas):
+                out["print_ausente"].append(f"{hid}: {arq}")
         if leitor_aceito and versao != leitor_aceito:
             out["leitor_nao_aceito"].append(f"{hid}: {versao}")
         if (prk or 0) > LIMIAR_CARTA:

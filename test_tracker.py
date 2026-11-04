@@ -77,7 +77,7 @@ def test_processar_grava_move_e_nao_duplica(tmp_path):
     assert con.execute("SELECT count(*) FROM hands").fetchone() == (1,)
     assert con.execute("SELECT count(*) FROM acoes").fetchone() == (16,)
     assert (tmp_path / "hh" / "maos" / "1311804268404871168.txt").is_file()
-    assert sorted(p.name for p in (tmp_path / "processadas").iterdir()) == ["a.png"]
+    assert sorted(p.name for p in (tmp_path / "processadas").iterdir()) == ["ID_1311804268404871168.png"]  # o nome vira o HAND ID
     assert not (tmp_path / "repetidas").exists()  # a copia e apagada
     assert not any((tmp_path / "entrada").iterdir())
 
@@ -85,10 +85,10 @@ def test_processar_grava_move_e_nao_duplica(tmp_path):
 def test_queda_entre_o_commit_e_o_mover_nao_apaga_o_unico_print(tmp_path):
     """ID_1335902948451553280 (31/out): a rodada morreu com a mao no banco e o print em entrada/; a seguinte apagou o print."""
     con = _uma_mao(tmp_path)
-    shutil.move(tmp_path / "processadas" / "a.png", tmp_path / "entrada" / "a.png")
+    shutil.move(tmp_path / "processadas" / "ID_1311804268404871168.png", tmp_path / "entrada" / "a.png")
     (tmp_path / "hh" / "maos" / "1311804268404871168.txt").unlink()
     assert tracker.processar(tmp_path / "entrada" / "a.png", con, tmp_path) == "ok"
-    assert (tmp_path / "processadas" / "a.png").is_file() and not any((tmp_path / "entrada").iterdir())
+    assert (tmp_path / "processadas" / "ID_1311804268404871168.png").is_file() and not any((tmp_path / "entrada").iterdir())
     assert (tmp_path / "hh" / "maos" / "1311804268404871168.txt").is_file()
     assert con.execute("SELECT count(*) FROM hands").fetchone() == (1,)
 
@@ -108,7 +108,7 @@ def test_diario_esvazia_a_origem_e_so_apaga_o_que_ja_esta_guardado(tmp_path):
     shutil.copy2(GABARITO, origem / "a de novo.png")  # o mesmo print com outro nome: copia identica em processadas/
     rel = tracker.diario(con, origem, tmp_path)
     assert rel["movidos"] == 0 and rel["apagados"] == 1 and [p.name for p in origem.iterdir()] == ["subpasta"]
-    (tmp_path / "processadas" / "a.png").unlink()  # sumiu do tracker: nao apaga o da origem, processa de novo
+    (tmp_path / "processadas" / "ID_1311804268404871168.png").unlink()  # sumiu do tracker: nao apaga o da origem, processa de novo
     shutil.copy2(GABARITO, origem / "a.png")
     assert tracker.diario(con, origem, tmp_path)["movidos"] == 1
 
@@ -209,17 +209,18 @@ def test_mao_guarda_leitor_hash_data_e_distancia_das_cartas(tmp_path):
 
 def test_print_com_nome_repetido_grava_o_nome_final(tmp_path):
     con = _uma_mao(tmp_path, "x.png")
-    # outro print (outra mao) salvo com o mesmo nome: vai para processadas como "x (1).png", e o banco aponta para ele
+    # outro print (outra mao) salvo com o mesmo nome: cada um vai para processadas com o seu HAND ID
     shutil.copy(TESTS / "31-19 55-9 bomb.png", tmp_path / "entrada" / "x.png")
     assert tracker.processar(tmp_path / "entrada" / "x.png", con, tmp_path) == "ok"
-    assert sorted(p for (p,) in con.execute("SELECT png FROM hands")) == ["x (1).png", "x.png"]
+    assert sorted(p for (p,) in con.execute("SELECT png FROM hands")) == sorted(
+        f"ID_{h}.png" for (h,) in con.execute("SELECT id FROM hands"))
     assert all((tmp_path / "processadas" / p).is_file() for (p,) in con.execute("SELECT png FROM hands"))
 
 
 def test_o_mesmo_print_nao_vira_duas_maos(tmp_path):
     con = _uma_mao(tmp_path)
     with pytest.raises(__import__("sqlite3").IntegrityError):
-        con.execute("INSERT INTO hands (id, png, n_jogadores, lido_em) VALUES ('2', 'a.png', 8, 'x')")
+        con.execute("INSERT INTO hands (id, png, n_jogadores, lido_em) VALUES ('2', 'ID_1311804268404871168.png', 8, 'x')")
 
 
 def test_banco_antigo_ganha_as_colunas_novas(tmp_path):
@@ -262,7 +263,7 @@ def test_refazer_nao_mexe_no_banco_e_escreve_o_diff(tmp_path):
     assert con.execute("SELECT valor FROM acoes WHERE ordem = 6").fetchone() == (99,)  # o banco ficou igual
     diff = next(tmp_path.glob("refazer_*.txt")).read_text(encoding="utf-8")
     assert "mudou  1311804268404871168: acoes 6:" in diff and "99" in diff
-    assert (tmp_path / "bombpot_novo.db").is_file() and (tmp_path / "processadas" / "a.png").is_file()
+    assert (tmp_path / "bombpot_novo.db").is_file() and (tmp_path / "processadas" / "ID_1311804268404871168.png").is_file()
     assert tracker.aceitar(con, tmp_path).startswith("aceito")
     assert tracker.assinatura(con, "1311804268404871168") == antes
     assert not (tmp_path / "bombpot_novo.db").exists() and (tmp_path / "bombpot_antes_aceitar.db").is_file()
@@ -275,13 +276,13 @@ def test_aceitar_move_a_que_virou_recusa_e_a_que_voltou(tmp_path):
     (tmp_path / "recusadas").mkdir(exist_ok=True)
     shutil.copy(TESTS / "31-19 55-9 bomb.png", tmp_path / "recusadas" / "b.png")  # recusada que agora le
     con.execute("INSERT INTO recusas VALUES ('b.png', 'leitor antigo', 'x')")
-    (tmp_path / "processadas" / "a.png").write_bytes(b"nao e png")  # o print que agora nao le
+    (tmp_path / "processadas" / "ID_1311804268404871168.png").write_bytes(b"nao e png")  # o print que agora nao le
     con.commit()
     contagem = tracker.refazer(con, tmp_path, processos=1)
     assert contagem["saiu"] == 1 and contagem["nova"] == 1
     assert tracker.aceitar(con, tmp_path).startswith("aceito")
-    assert (tmp_path / "processadas" / "b.png").is_file() and (tmp_path / "recusadas" / "a.png").is_file()
-    assert con.execute("SELECT png FROM recusas").fetchall() == [("a.png",)]
+    assert (tmp_path / "processadas" / "b.png").is_file() and (tmp_path / "recusadas" / "ID_1311804268404871168.png").is_file()
+    assert con.execute("SELECT png FROM recusas").fetchall() == [("ID_1311804268404871168.png",)]
     assert not (tmp_path / "hh" / "maos" / "1311804268404871168.txt").exists()
 
 
@@ -324,3 +325,49 @@ def test_anonimo_so_no_processo_principal(monkeypatch):
     assert [j[-1] for j in tracker.com_anonimos(SimpleNamespace(players=[]), linhas)] == ["Player_x", "dLzinN"]
     tracker._filho()
     assert tracker.jogadores_wpt.anonimos_dos([]) == {}
+
+
+def test_outra_otica_da_mesma_mao_junta_as_cartas_e_tem_de_bater(tmp_path):
+    """O mesmo HAND ID visto por outro jogador do time: a mao continua uma so, ganha as cartas do outro hero, e o print
+    fica em processadas/ ao lado do primeiro. Leitura que diverge vai para recusadas (uma das duas esta errada)."""
+    import auditar
+    con = _uma_mao(tmp_path)
+    hid = "1311804268404871168"
+    _, _, (mao, acoes, jog) = tracker.ler(GABARITO)
+    # a mesma mao vista do MP (que foldou: no print do HJ as cartas dele nao aparecem)
+    outra = [(*j[:5], "Qs Qd" if j[1] == "MP" else j[5] if j[1] == "CO" else None, int(j[1] == "MP"), *j[7:])
+             for j in jog]
+    assert tracker.otica(con, f"ID_{hid}_MP.png", mao, acoes, outra) == "otica"
+    cartas = dict(con.execute("SELECT pos, cartas FROM jogadores WHERE hand_id = ?", (hid,)))
+    assert cartas["MP"] == "Qs Qd" and cartas["HJ"] == "Kc 10h"  # o que o 1o print ja tinha fica
+    assert {p for (p,) in con.execute("SELECT pos FROM jogadores WHERE hero = 1")} == {"HJ", "MP"}
+    assert tracker.otica(con, "outro.png", mao, acoes, outra) == "repetida"  # o MP salvou de novo
+    (tmp_path / "processadas" / f"ID_{hid}_MP.png").write_bytes(b"x")
+    r = auditar.auditar(con, tmp_path)
+    assert not r["hero_nao_unico"] and not r["print_ausente"] and not r["cartas_repetidas"]
+    errada = [(*j[:4], j[4] + 1 if j[1] == "CO" else j[4], *j[5:6], int(j[1] == "BTN"), *j[7:]) for j in jog]
+    assert "CO stack/saldo" in tracker.otica(con, "x.png", mao, acoes, errada)
+    assert con.execute("SELECT count(*) FROM oticas").fetchone() == (1,)
+    # conferida antes da otica: as cartas do MP nao contam como a leitura ter mudado
+    con.execute("UPDATE jogadores SET cartas = NULL, hero = 0 WHERE pos = 'MP'")
+    con.execute("INSERT INTO conferencias VALUES (?, 1, NULL, NULL, ?, 'v', 'x', 'sorteio')",
+                (hid, json.dumps(tracker.assinatura(con, hid))))
+    con.execute("DELETE FROM oticas")
+    con.commit()
+    shutil.copy(TESTS / "ID_1311804268404871168.png", tmp_path / "processadas" / f"ID_{hid}.png")
+    novo = tracker.abrir(tmp_path / "n.db")
+    tracker.gravar_linhas(novo, mao, acoes, jog)
+    tracker.otica(novo, f"ID_{hid}_MP.png", mao, acoes, outra)
+    assert tracker.comparar(con, novo)[0]["conferida_mudou"] == 0
+
+
+def test_mover_leva_o_fix_json_junto(tmp_path, monkeypatch):
+    """R-B.png registrado vira ID_<id>.png: sem levar o .fix.json, o refazer relia a mao sem a correcao (03/nov)."""
+    monkeypatch.setattr(tracker.fixes, "LABELS", tmp_path / "labels")
+    (tmp_path / "labels").mkdir()
+    png = tmp_path / "R-B.png"
+    png.write_bytes(b"x")
+    (tmp_path / "labels" / "R-B.fix.json").write_text('{"stack.baixo-centro": "585 BB"}', encoding="utf-8")
+    tracker.mover(png, tmp_path / "processadas" / "ID_1277776944992555008.png")
+    assert (tmp_path / "labels" / "ID_1277776944992555008.fix.json").exists()
+    assert not (tmp_path / "labels" / "R-B.fix.json").exists()
