@@ -78,6 +78,9 @@ table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nu
 th, td { padding: 10px 12px; border-bottom: 1px solid var(--line); text-align: left; white-space: nowrap; vertical-align: middle; }
 thead th { color: var(--muted); font-weight: 400; font-size: 12px; background: #16191e; }
 thead th[title] { cursor: help; text-decoration: underline dotted var(--dim); text-underline-offset: 3px; }
+thead th { cursor: pointer; user-select: none; }
+thead th[data-ordem="desc"]::after { content: " ▼"; color: var(--accent); }
+thead th[data-ordem="asc"]::after { content: " ▲"; color: var(--accent); }
 tbody tr:hover { background: #1d2128; }
 tr.geral th { color: var(--accent); }
 tr.linha-a th { color: var(--c); }

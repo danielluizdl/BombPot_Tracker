@@ -21,6 +21,43 @@ const fmt = (v, casas = 2) => (v === null || v === undefined ? '' : Number(v).to
 const pct = (n, t) => (t ? Math.round(100 * n / t) : null);
 const AMOSTRA_MINIMA = 30;
 
+// Toda tabela com <thead> ordena pelo cabeçalho clicado: 1º clique decrescente, 2º crescente. Total ("geral", "todas")
+// fica no topo; a linha de detalhe aberta (uma <td> só, colSpan) acompanha a linha de cima; vazio e "—" vão para o fim.
+function valorCel(c) {
+  const t = (c?.textContent ?? '').trim();
+  if (/^\d{4}-\d\d-\d\d/.test(t)) return t;  // data ISO: a ordem do texto é a da data
+  const m = t.replace(/[−–]/g, '-').match(/[-+]?\d[\d.,]*/);
+  if (!m) return t && t !== '—' ? t.toLowerCase() : null;
+  let s = m[0].replace(/[.,]$/, '');
+  if (s.includes(',')) s = s.replace(/\./g, '').replace(',', '.');  // pt-BR: 1.234,5
+  else if (/\.\d{3}(\.|$)/.test(s)) s = s.replace(/\./g, '');       // 1.234 (milhar); $0.10 fica decimal
+  return Number(s);
+}
+const fixa = tr => tr.classList.contains('geral') || /^(total|todas|todos)$/i.test(tr.cells[0]?.textContent.trim() ?? '');
+document.addEventListener('click', e => {
+  const th = e.target.closest('thead th');
+  const tabela = th?.closest('table'), corpo = tabela?.tBodies[0];
+  if (!corpo || e.target.closest('button, input, select, a')) return;
+  const col = [...th.parentNode.children].indexOf(th);
+  const cresc = th.dataset.ordem === 'desc';
+  for (const o of th.parentNode.children) delete o.dataset.ordem;
+  th.dataset.ordem = cresc ? 'asc' : 'desc';
+  const grupos = [];
+  for (const tr of corpo.rows) {
+    if (tr.cells.length === 1 && tr.cells[0].colSpan > 1 && grupos.length) grupos.at(-1).push(tr);
+    else grupos.push([tr]);
+  }
+  const topo = grupos.filter(g => fixa(g[0])), resto = grupos.filter(g => !fixa(g[0]));
+  const v = g => valorCel(g[0].cells[col]);
+  resto.sort((a, b) => {
+    const x = v(a), y = v(b);
+    if (x === null || y === null) return (x === null) - (y === null);
+    const d = typeof x === typeof y ? (x < y ? -1 : x > y ? 1 : 0) : typeof x === 'number' ? -1 : 1;
+    return cresc ? d : -d;
+  });
+  corpo.append(...topo.flat(), ...resto.flat());
+});
+
 // Intervalo de confiança de Wilson, 95%, em pontos percentuais.
 function wilson(n, total) {
   if (!total) return [0, 0];
@@ -179,8 +216,7 @@ function cartaoInicio() {
     el('div', { className: 'recorte' }, [
       el('div', { className: 'grupo-cmd' }, [el('span', { textContent: 'Jogadores na mesa (opcional)' }), el('div', { className: 'seg' }, mesa)]),
       el('div', { className: 'grupo-cmd cmd-datas' }, [el('span', { textContent: 'Período (opcional)' }),
-        el('div', { className: 'faixa' }, [data('min', 'Data inicial'), data('max', 'Data final')])]),
-      el('button', { className: 'btn', type: 'button', textContent: 'Limpar tudo', onclick: () => { linhaSel = {}; mudou(); } })])]);
+        el('div', { className: 'faixa' }, [data('min', 'Data inicial'), data('max', 'Data final')])])])]);
 }
 
 function cartaoRua(rua) {
@@ -214,7 +250,10 @@ function cartaoRua(rua) {
       lista('aumento', [1, 0], true, v => (v ? 'Sim, levou raise' : 'Não, só call ou fold'))));
     if (p.aumento?.[0] === 1) {
       blocos.push(pergunta('', 'O 1º raise foi check-raise?', AJUDA.raise_cr,
-        lista('raise_cr', [1, 0], true, v => (v ? 'Sim, check-raise' : 'Não, raise sem check antes'))));
+        [...lista('raise_cr', [1, 0], true, v => (v ? 'Sim, check-raise' : 'Não, raise sem check antes')),
+          // "os dois" = sem filtro: a soma das duas respostas
+          (n => opcao('Os dois', n, !p.raise_cr?.length, () => mudarLinha(() => { delete passoDe(rua).raise_cr; }), n))(
+            Object.values(c.raise_cr).reduce((a, b) => a + b, 0))]));
       blocos.push(pergunta('', 'Tamanho do raise (vezes a 1ª bet)', AJUDA.raise_x,
         lista('raise_x', linhaDados.faixas_x.filter(f => c.raise_x[f] || marcado('raise_x', f)), false),
         faixaLivre(p.raise_x, 20, '× a 1ª bet', v => mudarLinha(() => { passoDe(rua).raise_x = v; }))));
@@ -363,7 +402,10 @@ function desenharLinha() {
   const ruas = linhaSel.inicio === 'nenhuma' ? [] : RUAS_MDA.filter((r, i) => i >= Math.max(i0, 0)
     && ((linhaDados.ruas[r].contagens.acao.sim ?? 0) + (linhaDados.ruas[r].contagens.acao.check ?? 0) > 0 || linhaSel.ruas?.[r]));
   $('estudo').replaceChildren(
-    el('p', { className: 'frase-linha' }, [fraseLinha(), el('b', { textContent: ` ${linhaDados.total.toLocaleString('pt-BR')} mãos` })]),
+    el('p', { className: 'frase-linha' }, [fraseLinha(), el('b', { textContent: ` ${linhaDados.total.toLocaleString('pt-BR')} mãos ` }),
+      el('button', { className: 'btn', type: 'button', textContent: '↺ Resetar', title: 'Desmarca tudo e volta ao padrão',
+        disabled: !Object.keys(linhaSel).length && vistaResposta === 'tam',
+        onclick: () => { linhaSel = {}; vistaResposta = 'tam'; gravarLocal('bp.vistaResposta', 'tam'); mudou(); } })]),
     cartaoInicio(),
     ...ruas.map(cartaoRua),
     el('section', { className: 'card' }, [el('h2', {}, ['Mãos desta linha',
@@ -463,6 +505,21 @@ function voltarAoFlop() {
   ruasAbertas.add('flop');
   consultar();
 }
+// tudo de volta ao padrão: o de voltarAoFlop mais posição, mesa, all-in separado, medida do raise e boxes abertos
+function resetarMda() {
+  caminho = {};
+  salvarCaminho();
+  buscaLinha = '';
+  mdaSel = null;
+  betAntes = null;
+  delete filtros.pos;
+  delete filtros.n_jogadores;
+  separarAI = false;
+  medidaX = false;
+  ruasAbertas.clear();
+  ruasAbertas.add('flop');
+  mudou();
+}
 const letrasEmPalavras = s => (s ? linhaEmPalavras(s) : '');
 
 function descreverNo(no) {
@@ -524,6 +581,8 @@ function barraMda() {
     el('div', { className: 'fim' }, [
       Object.keys(caminho).length || normLinha(buscaLinha) || mdaSel ? el('button', { className: 'btn', type: 'button', textContent: '↺ voltar ao flop',
         title: 'Tira o caminho afunilado, a busca e a linha aberta', onclick: voltarAoFlop }) : null,
+      el('button', { className: 'btn', type: 'button', textContent: '↺ Resetar', onclick: resetarMda,
+        title: 'Desmarca tudo e volta ao padrão: posição, mesa, caminho, busca, linha aberta e all-in separado' }),
       el('button', { className: 'btn' + (separarAI ? ' primario' : ''), type: 'button', ariaPressed: String(separarAI),
         textContent: `All-in separado: ${separarAI ? 'sim' : 'não'}`,
         title: separarAI ? 'Ligado: as bets all-in aparecem nas linhas -AI e saem da conta do tamanho delas. Clique para juntar.'
