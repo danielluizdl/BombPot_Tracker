@@ -38,7 +38,7 @@ Para cada hand id de `novas`:
    - cartas do herói, cartas mostradas, board de cada rua;
    - cada ação, na ordem e com o valor (Bet = aposta; Raise = total na rua; Call = complemento);
    - pote e quem levou (`collected`).
-3. Diferenças que NÃO são divergência (quirks do WPT, no `CLAUDE.md`): rake do vencedor até 3,1 BB; stack de quem foi
+3. Diferenças que NÃO são divergência (quirks do WPT, no `CLAUDE.md`): rake do vencedor até 3,2 BB; stack de quem foi
    all-in ajustado pelo export (perdedor: o que pôs; vencedor: sem o resíduo do rake); na tela em BB, erro de 0,1
    abaixo de 100 BB e até 0,5 a partir de 100 BB; "Raise" all-in sem bet antes = bet; call all-in com o total na rua;
    "Call $0.00" sem aposta = check.

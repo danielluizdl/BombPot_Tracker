@@ -43,7 +43,7 @@ def test_mao_limpa_passa(con):
 @pytest.mark.parametrize("sql, checagem", [
     ("UPDATE jogadores SET cartas = 'Kd 8h' WHERE pos = 'CO'", "cartas_repetidas"),       # Kd esta no board
     ("UPDATE jogadores SET net = -7 WHERE pos = 'SB'", "fold_menos_8"),                   # so foldou: perde 8
-    # o perdedor tem de bater exato; no vencedor -1 cabe no rake possivel (ate 3,1 BB) e nenhuma checagem pega
+    # o perdedor tem de bater exato; no vencedor -1 cabe no rake possivel (ate 3,2 BB) e nenhuma checagem pega
     # (aqui CO e UTG+1 dividem o pote com 8-6: os dois "venceram")
     ("UPDATE jogadores SET net = net - 1 WHERE pos = 'MP'", "saldo_x_cartas"),
     ("UPDATE jogadores SET net = net + 10 WHERE pos = 'UTG+1'", "soma_dos_saldos"),

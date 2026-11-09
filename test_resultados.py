@@ -162,13 +162,16 @@ def test_jackpot_vira_saldo_de_poker():
     assert r.sem_jackpot(obs) == {"SB": pytest.approx(38.32 / 62.32)}
     assert r.sem_jackpot("BB: 126 BB do ganho vieram do jackpot da casa, nao do poker (saldo de poker: 200 BB)") == \
         {"BB": pytest.approx(200 / 326)}
+    # bad beat (ID_1333331996199174144): quem perdeu leva o jackpot e o saldo de poker vem negativo
+    obs = "BB: $ 1.223,00 do ganho vieram do jackpot da casa, nao do poker (saldo de poker: -$ 173,50)"
+    assert r.sem_jackpot(obs) == {"BB": pytest.approx(-173.5 / 1049.5)}
     assert r.sem_jackpot("mao com seguro: o valor pago nao esta no log") == {}
 
 
 def test_bate_com_o_poker():
     assert r.bate_com_o_poker(-110.0, -110.0, 220) and not r.bate_com_o_poker(-0.5, -80.5, 200)  # seguro pago
     assert r.bate_com_o_poker(108.0, 110.0, 220) and not r.bate_com_o_poker(150.0, 110.0, 220)
-    # pote grande: 3,5% de 400 seriam 14 BB; o rake medido nunca passa de 3,1 BB
+    # pote grande: 3,5% de 400 seriam 14 BB; o rake medido nunca passa de 3,2 BB
     assert r.bate_com_o_poker(397.0, 400.0, 400) and not r.bate_com_o_poker(390.0, 400.0, 400)
 
 
@@ -192,7 +195,8 @@ def test_banco_real_jackpot_de_todos(con):
     assert len(linhas) >= 9
     assert all(net + jp == pytest.approx(tela, abs=0.02) for _, net, jp, tela in linhas)
     dl = r.serie(con, "dLzinN")["pontos"][-1]
-    assert dl[5] == pytest.approx(120.0)  # o jackpot de $24 a $0,20 o BB
+    # os jackpots dele: $24 (ID_1317652969606176768) + $25,90 (ID_1339215537571295232, 08/nov), a $0,20 o BB
+    assert dl[5] == pytest.approx(120.0 + 129.5)
 
 
 @real
@@ -211,4 +215,7 @@ def test_banco_real_seguro_pago_vira_o_resultado_do_poker(con):
     # os tres saldos acima ja vem da leitura. As maos do time (03/nov) trouxeram 3 que ele nao grava: duas em mesa de
     # yuan, onde "sobrou 10 do pote" (o mesmo residuo do all-in de la) e o resultados.py reconstroi pela regra acima;
     # a 4a (1333334830101327872, leitor 30): BB pagou o all-in de 143 do UTG e perdeu tudo, -169,4 (a tela diz -170)
-    assert r.FORA["seguro_reconstruido"] == 4 and r.FORA["saldo_nao_confere"] == 2
+    # 08/nov (drive do time): +3 de seguro (1335392946783670272, 1335859172498780160, 1336090596631527424 = CO
+    # comprou seguro no turn, perdeu, tela -12 e poker -1.957 no print) e o bad beat de 1333331996199174144 (BB perdeu
+    # tudo e levou o jackpot)
+    assert r.FORA["seguro_reconstruido"] == 8 and r.FORA["saldo_nao_confere"] == 2

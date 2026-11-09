@@ -179,9 +179,10 @@ def poker(n: int, ante: float, board: str, acoes: list, jog: dict) -> dict[str, 
     return {p: ganho[p] - put[p] for p in jog}
 
 
-# Rake medido nas maos limpas: 0 a 3,1% do pote (no maximo 3 BB); o WPT arredonda o saldo em BB (ate 0,5).
+# Rake medido nas maos limpas: 0 a 3,1% do pote (no maximo 3,2 BB: ID_1333940650679308288, pote dividido em 3 de $95,83,
+# rake $0,32 na tela); o WPT arredonda o saldo em BB (ate 0,5).
 # O teto em BB importa no pote grande: 3,5% de 400 BB deixaria passar um saldo errado em ~14 BB.
-RAKE_MAX, RAKE_TETO, ARREDONDA = 0.035, 3.1, 0.5
+RAKE_MAX, RAKE_TETO, ARREDONDA = 0.035, 3.2, 0.5
 # O residuo que o WPT tira do pote (medido no Replayer: 0 a 2,10 BB em 485 maos); igual ao RESIDUO_MAX de la.
 RESIDUO_MAX = 2.5
 
@@ -194,7 +195,7 @@ def bate_com_o_poker(net: float, esperado: float, pote: float) -> bool:
 
 
 JACKPOT = re.compile(r"(\S+): (?:[^\d\s]+ )?([\d.,]+)(?: BB)? do ganho vieram do jackpot da casa, nao do poker "
-                     r"\(saldo de poker: (?:[^\d\s]+ )?([\d.,]+)")
+                     r"\(saldo de poker: (-?)(?:[^\d\s-]+ )?([\d.,]+)")  # "-$ 173,50": bad beat, quem perdeu leva
 
 
 def _numero(s: str) -> float:
@@ -204,8 +205,8 @@ def _numero(s: str) -> float:
 def sem_jackpot(obs: str | None) -> dict[str, float]:
     """pos -> fracao do saldo que e poker, nas maos em que a leitura registrou o jackpot pago pela casa."""
     saida = {}
-    for pos, jackpot, poker_ in JACKPOT.findall(obs or ""):
-        j, p = _numero(jackpot), _numero(poker_)
+    for pos, jackpot, sinal, poker_ in JACKPOT.findall(obs or ""):
+        j, p = _numero(jackpot), _numero(poker_) * (-1 if sinal else 1)
         saida[pos] = p / (p + j)
     return saida
 
@@ -281,6 +282,8 @@ def reconstruir(con: sqlite3.Connection) -> dict:
                         cartas[p] = (nets[p], cartas[p][1])
                     confere |= perdeu_tudo
                     fora["seguro_reconstruido"] += len(perdeu_tudo)
+                    # bad beat: quem perdeu tudo e levou o jackpot; o jackpot e o resto da tela (net + jackpot = tela)
+                    jackpot.update({p: round(jog[hid][p][1] - nets[p], 2) for p in perdeu_tudo & set(jackpot)})
             # o rake: o que os ganhadores conferidos deixaram de levar (sem ganhador conferido, 0)
             rake = sum(esperado[p] - nets[p] for p in confere if esperado[p] > 0) if esperado else 0.0
             res = resultados_da_mao(n, ante or 0, board or "", acoes[hid], cartas, rake=max(rake, 0.0))

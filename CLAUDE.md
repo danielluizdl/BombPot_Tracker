@@ -108,7 +108,7 @@ Quirks do WPT:
   stack 3.162 depois do ante e do raise, "Raise ¥3,152 All-in"); o banco e o print batem, o .txt do Replayer nao fecha
   (29 maos em test_banco_real). Baralho de 4 cores com a carta inteira colorida (japira): 7 colorido inclinado no
   assento de cima ja foi lido como 10 (2 de 167, as duas pegas pela auditoria e corrigidas no .fix.json);
-- -1 BB no saldo de quem GANHOU cabe no rake (ate 3,1 BB): nenhuma checagem pega; no perdedor a conta e exata.
+- -1 BB no saldo de quem GANHOU cabe no rake (ate 3,2 BB): nenhuma checagem pega; no perdedor a conta e exata.
 
 Ao escrever Python por heredoc no Bash desta maquina, `\\r`/`\\n` dentro de string viraram caracteres de
 verdade: gravar scripts com a ferramenta Write.
