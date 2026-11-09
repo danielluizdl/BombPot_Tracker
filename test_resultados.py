@@ -216,6 +216,6 @@ def test_banco_real_seguro_pago_vira_o_resultado_do_poker(con):
     # yuan, onde "sobrou 10 do pote" (o mesmo residuo do all-in de la) e o resultados.py reconstroi pela regra acima;
     # a 4a (1333334830101327872, leitor 30): BB pagou o all-in de 143 do UTG e perdeu tudo, -169,4 (a tela diz -170)
     # 08/nov (drive do time): +3 de seguro (1335392946783670272, 1335859172498780160, 1336090596631527424 = CO
-    # comprou seguro no turn, perdeu, tela -12 e poker -1.957 no print) e o bad beat de 1333331996199174144 (BB perdeu
-    # tudo e levou o jackpot)
-    assert r.FORA["seguro_reconstruido"] == 8 and r.FORA["saldo_nao_confere"] == 2
+    # comprou seguro no turn, perdeu, tela -12 e poker -1.957 no print). O bad beat de 1333331996199174144 (BB perdeu
+    # tudo e levou o jackpot) saiu da conta no leitor 33: o Replayer ja grava o jackpot pela tela (-173 exato)
+    assert r.FORA["seguro_reconstruido"] == 7 and r.FORA["saldo_nao_confere"] == 2
